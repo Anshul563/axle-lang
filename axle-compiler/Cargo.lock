@@ -17,3 +17,6 @@ version = "0.1.0"
 [[package]]
 name = "axle_parser"
 version = "0.1.0"
+dependencies = [
+ "axle_lexer",
+]
