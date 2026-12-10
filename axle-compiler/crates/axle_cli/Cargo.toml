@@ -1,0 +1,12 @@
+[package]
+name = "axle_cli"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+axle_lexer = { path = "../axle_lexer" }
+axle_parser = { path = "../axle_parser" }
+
+[[bin]]
+name = "axle"
+path = "src/main.rs"

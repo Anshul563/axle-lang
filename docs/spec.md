@@ -1,0 +1,187 @@
+# Axle language specification 0.1
+
+Axle is a general-purpose language intended for backend services. This initial
+specification defines only the syntax and basic behavior needed for values,
+functions, control flow, comments, and printing.
+
+## Types and values
+
+- `int` is a signed 64-bit integer. Integer literals are decimal digit sequences;
+  a leading minus is the unary `-` operator.
+- `bool` has the values `true` and `false`.
+- `string` is a sequence of characters written between double quotes. Strings
+  cannot contain a quote or a line break; this version has no escape sequences.
+
+## Bindings and statements
+
+`let name = expression;` creates a mutable local binding. Its type is inferred
+from the initializer. Reassign an existing local with `name = expression;`.
+Statements end with `;`, including `return` and `print`.
+
+Functions are declared at the top level, have typed parameters and an explicit
+return type, and use `{ ... }` blocks. `if` and `while` conditions are enclosed
+in parentheses and must have type `bool`. An `else` block is optional.
+`print(expression);` writes the value followed by a newline.
+
+Comments start with `//` and continue to the end of the line.
+
+## Grammar
+
+The grammar below is EBNF. Terminals in quotes are literal text; `IDENT`,
+`INT_LITERAL`, and `STRING_LITERAL` are lexical tokens. Whitespace and comments
+may appear between tokens. Function calls are restricted to a named function,
+and their optional argument-list parentheses distinguish calls from variables
+with one token of lookahead. At the start of a statement, an `IDENT` followed
+by `=` is an assignment; otherwise it starts an expression statement. This
+distinction needs at most two tokens of lookahead and no token rewind.
+
+```ebnf
+program          = { function } ;
+function         = "fn", IDENT, "(", [ parameters ], ")", "->", type, block ;
+parameters       = parameter, { ",", parameter } ;
+parameter        = IDENT, ":", type ;
+type             = "int" | "bool" | "string" ;
+
+block            = "{", { statement }, "}" ;
+statement        = let_statement
+                 | assignment
+                 | print_statement
+                 | if_statement
+                 | while_statement
+                 | return_statement
+                 | expression_statement ;
+let_statement    = "let", IDENT, "=", expression, ";" ;
+assignment       = IDENT, "=", expression, ";" ;
+print_statement  = "print", "(", expression, ")", ";" ;
+if_statement     = "if", "(", expression, ")", block,
+                   [ "else", block ] ;
+while_statement  = "while", "(", expression, ")", block ;
+return_statement = "return", expression, ";" ;
+expression_statement = expression, ";" ;
+
+expression       = logical_or ;
+logical_or       = logical_and, { "||", logical_and } ;
+logical_and      = equality, { "&&", equality } ;
+equality         = comparison, { ( "==" | "!=" ), comparison } ;
+comparison       = additive, { ( "<" | "<=" | ">" | ">=" ), additive } ;
+additive         = multiplicative, { ( "+" | "-" ), multiplicative } ;
+multiplicative   = unary, { ( "*" | "/" | "%" ), unary } ;
+unary            = ( "!" | "-" ), unary | primary ;
+primary          = INT_LITERAL
+                 | STRING_LITERAL
+                 | "true"
+                 | "false"
+                 | IDENT, [ "(", [ arguments ], ")" ]
+                 | "(", expression, ")" ;
+arguments        = expression, { ",", expression } ;
+```
+
+## Keywords and operators
+
+Keywords: `fn`, `let`, `if`, `else`, `while`, `return`, `print`, `int`, `bool`,
+`string`, `true`, `false`.
+
+Operators: `+`, `-`, `*`, `/`, `%`, `!`, `=`, `==`, `!=`, `<`, `<=`, `>`, `>=`,
+`&&`, `||`, `->`.
+
+Punctuation: `(`, `)`, `{`, `}`, `,`, `:`, `;`.
+
+## Operator precedence
+
+Rows are ordered from highest to lowest precedence. Operators in each row are
+left-associative, except unary operators, which associate right-to-left.
+Assignment is a statement, not an expression.
+
+| Precedence | Operators |
+|---|---|
+| 1 | `!`, unary `-` |
+| 2 | `*`, `/`, `%` |
+| 3 | `+`, `-` |
+| 4 | `<`, `<=`, `>`, `>=` |
+| 5 | `==`, `!=` |
+| 6 | `&&` |
+| 7 | `||` |
+
+## Example programs
+
+### Hello world
+
+```axl
+fn main() -> int {
+    print("Hello, world!");
+    return 0;
+}
+```
+
+### Factorial
+
+```axl
+fn factorial(n: int) -> int {
+    if (n <= 1) {
+        return 1;
+    } else {
+        return n * factorial(n - 1);
+    }
+}
+
+fn main() -> int {
+    print(factorial(5));
+    return 0;
+}
+```
+
+### FizzBuzz
+
+```axl
+fn main() -> int {
+    let n = 1;
+    while (n <= 15) {
+        if (n % 15 == 0) {
+            print("FizzBuzz");
+        } else {
+            if (n % 3 == 0) {
+                print("Fizz");
+            } else {
+                if (n % 5 == 0) {
+                    print("Buzz");
+                } else {
+                    print(n);
+                }
+            }
+        }
+        n = n + 1;
+    }
+    return 0;
+}
+```
+
+### A function calling another
+
+```axl
+fn double(value: int) -> int {
+    return value * 2;
+}
+
+fn show_double(value: int) -> int {
+    print(double(value));
+    return 0;
+}
+```
+
+### A loop
+
+```axl
+fn main() -> int {
+    let count = 3;
+    while (count > 0) {
+        print(count);
+        count = count - 1;
+    }
+    return 0;
+}
+```
+
+## Future features
+
+Structs, modules, per-request memory arenas, async, and HTTP routing are planned
+for future versions and are not designed by this specification.

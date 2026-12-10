@@ -1,0 +1,22 @@
+# Rust
+/target/
+**/target/
+**/*.rs.bk
+
+# Node.js and Next.js
+**/node_modules/
+**/.next/
+**/out/
+**/coverage/
+npm-debug.log*
+
+# Environment files
+.env
+.env.*
+!.env.example
+
+# Editors and operating systems
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,80 @@
+@import "tailwindcss";
+
+body {
+  font-family: Arial, Helvetica, sans-serif;
+}
+
+.docs-content h1,
+.docs-content h2,
+.docs-content h3 {
+  margin: 1.8rem 0 0.75rem;
+  font-weight: 650;
+  letter-spacing: -0.025em;
+}
+
+.docs-content h1 {
+  margin-top: 0;
+  font-size: 2.25rem;
+}
+
+.docs-content h2 {
+  font-size: 1.5rem;
+}
+
+.docs-content h3 {
+  font-size: 1.15rem;
+}
+
+.docs-content p,
+.docs-content li {
+  color: #475569;
+  line-height: 1.75;
+}
+
+.docs-content p,
+.docs-content ul,
+.docs-content ol {
+  margin: 0.8rem 0;
+}
+
+.docs-content ul {
+  list-style: disc;
+  padding-left: 1.5rem;
+}
+
+.docs-content code {
+  border-radius: 0.25rem;
+  background: #f1f5f9;
+  padding: 0.1rem 0.3rem;
+  font-size: 0.9em;
+}
+
+.docs-content pre {
+  overflow-x: auto;
+  border-radius: 0.5rem;
+  background: #0f172a;
+  padding: 1rem;
+  color: #e2e8f0;
+}
+
+.docs-content pre code {
+  background: transparent;
+  padding: 0;
+  color: inherit;
+}
+
+.docs-content table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+}
+
+.docs-content th,
+.docs-content td {
+  border-bottom: 1px solid #e2e8f0;
+  padding: 0.6rem;
+}
+
+.docs-content th {
+  font-weight: 600;
+}
