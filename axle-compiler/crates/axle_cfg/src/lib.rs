@@ -1,0 +1,782 @@
+use axle_ir::{
+    IrBinaryOperator, IrExpr, IrExprKind, IrFunction, IrProgram, IrStatement, IrStatementKind,
+    IrUnaryOperator,
+};
+use axle_parser::Span;
+use axle_types::{FunctionId, LocalId, Type};
+use std::collections::HashMap;
+use std::fmt;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BlockId(pub usize);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ValueId(pub usize);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CfgProgram {
+    pub functions: Vec<CfgFunction>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CfgFunction {
+    pub id: FunctionId,
+    pub name: Span,
+    pub parameters: Vec<CfgParameter>,
+    pub locals: Vec<CfgLocal>,
+    pub return_type: Type,
+    pub entry: BlockId,
+    pub blocks: Vec<BasicBlock>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CfgParameter {
+    pub index: usize,
+    pub local: LocalId,
+    pub ty: Type,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CfgLocal {
+    pub id: LocalId,
+    pub ty: Type,
+    pub name: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BasicBlock {
+    pub id: BlockId,
+    pub instructions: Vec<Instruction>,
+    pub terminator: Terminator,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Instruction {
+    pub kind: InstructionKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InstructionKind {
+    Constant {
+        result: ValueId,
+        ty: Type,
+        value: Constant,
+    },
+    LoadLocal {
+        result: ValueId,
+        local: LocalId,
+        ty: Type,
+    },
+    StoreLocal {
+        local: LocalId,
+        value: ValueId,
+    },
+    Call {
+        result: ValueId,
+        function: FunctionId,
+        arguments: Vec<ValueId>,
+        ty: Type,
+    },
+    Unary {
+        result: ValueId,
+        operator: IrUnaryOperator,
+        operand: ValueId,
+        ty: Type,
+    },
+    Binary {
+        result: ValueId,
+        operator: IrBinaryOperator,
+        left: ValueId,
+        right: ValueId,
+        ty: Type,
+    },
+    Phi {
+        result: ValueId,
+        ty: Type,
+        incoming: Vec<(BlockId, ValueId)>,
+    },
+    Print {
+        value: ValueId,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Constant {
+    IntegerLiteral(Span),
+    StringLiteral(Span),
+    Bool(bool),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Terminator {
+    Goto(BlockId),
+    Branch {
+        condition: ValueId,
+        then_block: BlockId,
+        else_block: BlockId,
+    },
+    Return(ValueId),
+    Unreachable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CfgError {
+    pub span: Span,
+    pub message: &'static str,
+}
+
+impl fmt::Display for CfgError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{} at byte {}", self.message, self.span.offset)
+    }
+}
+
+impl std::error::Error for CfgError {}
+
+pub fn lower(program: &IrProgram) -> Result<CfgProgram, CfgError> {
+    let functions = program
+        .functions
+        .iter()
+        .enumerate()
+        .map(|(index, function)| {
+            if function.id.0 != index {
+                return Err(CfgError {
+                    span: function.name,
+                    message: "function ID does not match declaration order",
+                });
+            }
+            lower_function(function, program.functions.len())
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(CfgProgram {
+        functions,
+        span: program.span,
+    })
+}
+
+fn lower_function(function: &IrFunction, function_count: usize) -> Result<CfgFunction, CfgError> {
+    let mut builder = FunctionBuilder::new(function_count, function.body.span);
+    let parameters = function
+        .parameters
+        .iter()
+        .enumerate()
+        .map(|(index, parameter)| {
+            builder.register_local(parameter.id, parameter.ty, parameter.name)?;
+            Ok(CfgParameter {
+                index,
+                local: parameter.id,
+                ty: parameter.ty,
+                span: parameter.span,
+            })
+        })
+        .collect::<Result<_, CfgError>>()?;
+
+    builder.lower_block(&function.body)?;
+    if builder.current.is_some() {
+        return Err(CfgError {
+            span: function.body.span,
+            message: "function can reach its end without returning",
+        });
+    }
+
+    let (blocks, locals) = builder.finish()?;
+    Ok(CfgFunction {
+        id: function.id,
+        name: function.name,
+        parameters,
+        locals,
+        return_type: function.return_type,
+        entry: BlockId(0),
+        blocks,
+        span: function.span,
+    })
+}
+
+struct MutableBlock {
+    instructions: Vec<Instruction>,
+    terminator: Option<Terminator>,
+    span: Span,
+}
+
+struct FunctionBuilder {
+    function_count: usize,
+    blocks: Vec<MutableBlock>,
+    current: Option<BlockId>,
+    next_value: usize,
+    locals: Vec<CfgLocal>,
+    local_types: HashMap<LocalId, Type>,
+}
+
+impl FunctionBuilder {
+    fn new(function_count: usize, entry_span: Span) -> Self {
+        Self {
+            function_count,
+            blocks: vec![MutableBlock {
+                instructions: Vec::new(),
+                terminator: None,
+                span: entry_span,
+            }],
+            current: Some(BlockId(0)),
+            next_value: 0,
+            locals: Vec::new(),
+            local_types: HashMap::new(),
+        }
+    }
+
+    fn register_local(&mut self, id: LocalId, ty: Type, name: Span) -> Result<(), CfgError> {
+        if self.local_types.contains_key(&id) {
+            return Err(CfgError {
+                span: name,
+                message: "local ID is declared more than once in the IR",
+            });
+        }
+
+        self.local_types.insert(id, ty);
+        self.locals.push(CfgLocal { id, ty, name });
+        Ok(())
+    }
+
+    fn create_block(&mut self, span: Span) -> BlockId {
+        let id = BlockId(self.blocks.len());
+        self.blocks.push(MutableBlock {
+            instructions: Vec::new(),
+            terminator: None,
+            span,
+        });
+        id
+    }
+
+    fn set_current(&mut self, id: BlockId) -> Result<(), CfgError> {
+        let Some(block) = self.blocks.get(id.0) else {
+            return Err(CfgError {
+                span: self.blocks[0].span,
+                message: "control flow refers to a missing block",
+            });
+        };
+        if block.terminator.is_some() {
+            return Err(CfgError {
+                span: block.span,
+                message: "cannot continue in a terminated block",
+            });
+        }
+        self.current = Some(id);
+        Ok(())
+    }
+
+    fn current_id(&self) -> Result<BlockId, CfgError> {
+        self.current.ok_or(CfgError {
+            span: self.blocks[0].span,
+            message: "attempted to emit instructions after a terminated block",
+        })
+    }
+
+    fn fresh_value(&mut self) -> ValueId {
+        let id = ValueId(self.next_value);
+        self.next_value += 1;
+        id
+    }
+
+    fn emit(&mut self, kind: InstructionKind, span: Span) -> Result<(), CfgError> {
+        let id = self.current_id()?;
+        let block = self.blocks.get_mut(id.0).ok_or(CfgError {
+            span,
+            message: "current block does not exist",
+        })?;
+        if block.terminator.is_some() {
+            return Err(CfgError {
+                span,
+                message: "attempted to emit instructions after a block terminator",
+            });
+        }
+        block.instructions.push(Instruction { kind, span });
+        Ok(())
+    }
+
+    fn terminate(&mut self, terminator: Terminator, span: Span) -> Result<(), CfgError> {
+        let id = self.current_id()?;
+        let block = self.blocks.get_mut(id.0).ok_or(CfgError {
+            span,
+            message: "current block does not exist",
+        })?;
+        if block.terminator.is_some() {
+            return Err(CfgError {
+                span,
+                message: "basic block already has a terminator",
+            });
+        }
+        block.terminator = Some(terminator);
+        self.current = None;
+        Ok(())
+    }
+
+    fn lower_block(&mut self, block: &axle_ir::IrBlock) -> Result<(), CfgError> {
+        for statement in &block.statements {
+            if self.current.is_none() {
+                break;
+            }
+            self.lower_statement(statement)?;
+        }
+        Ok(())
+    }
+
+    fn lower_statement(&mut self, statement: &IrStatement) -> Result<(), CfgError> {
+        match &statement.kind {
+            IrStatementKind::Let { local, initializer } => {
+                self.register_local(*local, initializer.ty, statement.span)?;
+                let value = self.lower_expression(initializer)?;
+                self.emit(
+                    InstructionKind::StoreLocal {
+                        local: *local,
+                        value,
+                    },
+                    statement.span,
+                )?;
+            }
+            IrStatementKind::Assignment { local, value } => {
+                self.require_local(*local, value.span)?;
+                let value = self.lower_expression(value)?;
+                self.emit(
+                    InstructionKind::StoreLocal {
+                        local: *local,
+                        value,
+                    },
+                    statement.span,
+                )?;
+            }
+            IrStatementKind::Print { value } => {
+                let value = self.lower_expression(value)?;
+                self.emit(InstructionKind::Print { value }, statement.span)?;
+            }
+            IrStatementKind::If {
+                condition,
+                then_block,
+                else_block,
+            } => self.lower_if(condition, then_block, else_block.as_ref(), statement.span)?,
+            IrStatementKind::While { condition, body } => {
+                self.lower_while(condition, body, statement.span)?
+            }
+            IrStatementKind::Return { value } => {
+                let value = self.lower_expression(value)?;
+                self.terminate(Terminator::Return(value), statement.span)?;
+            }
+            IrStatementKind::Expression { expression } => {
+                self.lower_expression(expression)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn lower_if(
+        &mut self,
+        condition: &IrExpr,
+        then_ir: &axle_ir::IrBlock,
+        else_ir: Option<&axle_ir::IrBlock>,
+        span: Span,
+    ) -> Result<(), CfgError> {
+        let condition_value = self.lower_expression(condition)?;
+        let then_id = self.create_block(then_ir.span);
+        let else_id = else_ir.map(|block| self.create_block(block.span));
+        let join_id = self.create_block(span);
+        self.terminate(
+            Terminator::Branch {
+                condition: condition_value,
+                then_block: then_id,
+                else_block: else_id.unwrap_or(join_id),
+            },
+            span,
+        )?;
+
+        self.set_current(then_id)?;
+        self.lower_block(then_ir)?;
+        let then_reaches_join = self.current.is_some();
+        if then_reaches_join {
+            self.terminate(Terminator::Goto(join_id), then_ir.span)?;
+        }
+
+        let else_reaches_join = if let (Some(else_block), Some(else_id)) = (else_ir, else_id) {
+            self.set_current(else_id)?;
+            self.lower_block(else_block)?;
+            let reaches_join = self.current.is_some();
+            if reaches_join {
+                self.terminate(Terminator::Goto(join_id), else_block.span)?;
+            }
+            reaches_join
+        } else {
+            true
+        };
+
+        if then_reaches_join || else_reaches_join {
+            self.set_current(join_id)?;
+        } else {
+            self.blocks[join_id.0].terminator = Some(Terminator::Unreachable);
+            self.current = None;
+        }
+
+        Ok(())
+    }
+
+    fn lower_while(
+        &mut self,
+        condition: &IrExpr,
+        body: &axle_ir::IrBlock,
+        span: Span,
+    ) -> Result<(), CfgError> {
+        let header_id = self.create_block(condition.span);
+        let body_id = self.create_block(body.span);
+        let exit_id = self.create_block(span);
+        self.terminate(Terminator::Goto(header_id), span)?;
+
+        self.set_current(header_id)?;
+        let condition_value = self.lower_expression(condition)?;
+        self.terminate(
+            Terminator::Branch {
+                condition: condition_value,
+                then_block: body_id,
+                else_block: exit_id,
+            },
+            condition.span,
+        )?;
+
+        self.set_current(body_id)?;
+        self.lower_block(body)?;
+        if self.current.is_some() {
+            self.terminate(Terminator::Goto(header_id), body.span)?;
+        }
+        self.set_current(exit_id)?;
+        Ok(())
+    }
+
+    fn lower_expression(&mut self, expression: &IrExpr) -> Result<ValueId, CfgError> {
+        match &expression.kind {
+            IrExprKind::IntegerLiteral { literal } => {
+                self.emit_constant(expression, Constant::IntegerLiteral(*literal))
+            }
+            IrExprKind::StringLiteral { literal } => {
+                self.emit_constant(expression, Constant::StringLiteral(*literal))
+            }
+            IrExprKind::BoolLiteral(value) => {
+                self.emit_constant(expression, Constant::Bool(*value))
+            }
+            IrExprKind::Local(local) => {
+                let ty = self.require_local(*local, expression.span)?;
+                let result = self.fresh_value();
+                self.emit(
+                    InstructionKind::LoadLocal {
+                        result,
+                        local: *local,
+                        ty,
+                    },
+                    expression.span,
+                )?;
+                Ok(result)
+            }
+            IrExprKind::Call {
+                function,
+                arguments,
+            } => {
+                if function.0 >= self.function_count {
+                    return Err(CfgError {
+                        span: expression.span,
+                        message: "call refers to a missing function",
+                    });
+                }
+                let arguments = arguments
+                    .iter()
+                    .map(|argument| self.lower_expression(argument))
+                    .collect::<Result<_, _>>()?;
+                let result = self.fresh_value();
+                self.emit(
+                    InstructionKind::Call {
+                        result,
+                        function: *function,
+                        arguments,
+                        ty: expression.ty,
+                    },
+                    expression.span,
+                )?;
+                Ok(result)
+            }
+            IrExprKind::Unary { operator, operand } => {
+                let operand = self.lower_expression(operand)?;
+                let result = self.fresh_value();
+                self.emit(
+                    InstructionKind::Unary {
+                        result,
+                        operator: *operator,
+                        operand,
+                        ty: expression.ty,
+                    },
+                    expression.span,
+                )?;
+                Ok(result)
+            }
+            IrExprKind::Binary {
+                left,
+                operator: IrBinaryOperator::And,
+                right,
+            } => self.lower_short_circuit(left, right, expression, false),
+            IrExprKind::Binary {
+                left,
+                operator: IrBinaryOperator::Or,
+                right,
+            } => self.lower_short_circuit(left, right, expression, true),
+            IrExprKind::Binary {
+                left,
+                operator,
+                right,
+            } => {
+                let left = self.lower_expression(left)?;
+                let right = self.lower_expression(right)?;
+                let result = self.fresh_value();
+                self.emit(
+                    InstructionKind::Binary {
+                        result,
+                        operator: *operator,
+                        left,
+                        right,
+                        ty: expression.ty,
+                    },
+                    expression.span,
+                )?;
+                Ok(result)
+            }
+        }
+    }
+
+    fn emit_constant(&mut self, expression: &IrExpr, value: Constant) -> Result<ValueId, CfgError> {
+        let result = self.fresh_value();
+        self.emit(
+            InstructionKind::Constant {
+                result,
+                ty: expression.ty,
+                value,
+            },
+            expression.span,
+        )?;
+        Ok(result)
+    }
+
+    fn lower_short_circuit(
+        &mut self,
+        left: &IrExpr,
+        right: &IrExpr,
+        expression: &IrExpr,
+        is_or: bool,
+    ) -> Result<ValueId, CfgError> {
+        let condition = self.lower_expression(left)?;
+        let rhs_id = self.create_block(right.span);
+        let short_id = self.create_block(expression.span);
+        let merge_id = self.create_block(expression.span);
+        self.terminate(
+            Terminator::Branch {
+                condition,
+                then_block: if is_or { short_id } else { rhs_id },
+                else_block: if is_or { rhs_id } else { short_id },
+            },
+            expression.span,
+        )?;
+
+        self.set_current(short_id)?;
+        let short_value = self.emit_constant(
+            &IrExpr {
+                kind: IrExprKind::BoolLiteral(is_or),
+                ty: Type::Bool,
+                span: expression.span,
+            },
+            Constant::Bool(is_or),
+        )?;
+        self.terminate(Terminator::Goto(merge_id), expression.span)?;
+
+        self.set_current(rhs_id)?;
+        let rhs_value = self.lower_expression(right)?;
+        let rhs_end = self.current_id()?;
+        self.terminate(Terminator::Goto(merge_id), expression.span)?;
+
+        self.set_current(merge_id)?;
+        let result = self.fresh_value();
+        self.emit(
+            InstructionKind::Phi {
+                result,
+                ty: expression.ty,
+                incoming: vec![(short_id, short_value), (rhs_end, rhs_value)],
+            },
+            expression.span,
+        )?;
+        Ok(result)
+    }
+
+    fn require_local(&self, id: LocalId, span: Span) -> Result<Type, CfgError> {
+        self.local_types.get(&id).copied().ok_or(CfgError {
+            span,
+            message: "local has no slot in the function",
+        })
+    }
+
+    fn finish(self) -> Result<(Vec<BasicBlock>, Vec<CfgLocal>), CfgError> {
+        let locals = self.locals;
+        let blocks = self
+            .blocks
+            .into_iter()
+            .enumerate()
+            .map(|(index, block)| {
+                let terminator = block.terminator.ok_or(CfgError {
+                    span: block.span,
+                    message: "basic block has no terminator",
+                })?;
+                Ok(BasicBlock {
+                    id: BlockId(index),
+                    instructions: block.instructions,
+                    terminator,
+                    span: block.span,
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        Ok((blocks, locals))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axle_ir::lower as lower_ir;
+    use axle_parser::parse;
+    use axle_types::check;
+
+    fn lower_source(source: &str) -> CfgProgram {
+        let program = parse(source).expect("source should parse");
+        let type_info = check(&program, source).expect("source should type-check");
+        let ir = lower_ir(&program, &type_info).expect("source should lower to typed IR");
+        lower(&ir).expect("typed IR should lower to CFG")
+    }
+
+    #[test]
+    fn lowers_loops_and_branches_to_terminated_blocks() {
+        let cfg = lower_source(
+            "fn main() -> int { let n = 3; while (n > 0) { if (n == 1) { print(n); } else { print(0); } n = n - 1; } return n; }",
+        );
+        let function = &cfg.functions[0];
+        assert_eq!(function.entry, BlockId(0));
+        assert!(function.blocks.iter().all(|block| {
+            match block.terminator {
+                Terminator::Goto(target) => target.0 < function.blocks.len(),
+                Terminator::Branch {
+                    then_block,
+                    else_block,
+                    ..
+                } => then_block.0 < function.blocks.len() && else_block.0 < function.blocks.len(),
+                Terminator::Return(_) | Terminator::Unreachable => true,
+            }
+        }));
+        assert!(
+            function
+                .blocks
+                .iter()
+                .any(|block| matches!(block.terminator, Terminator::Branch { .. }))
+        );
+        assert!(function.blocks.iter().any(|block| {
+            matches!(block.terminator, Terminator::Goto(target) if target == BlockId(1))
+        }));
+        assert!(
+            function
+                .blocks
+                .iter()
+                .any(|block| matches!(block.terminator, Terminator::Return(_)))
+        );
+    }
+
+    #[test]
+    fn preserves_short_circuit_logic_with_phi_values() {
+        let cfg = lower_source(
+            "fn test() -> bool { return true; }\
+             fn main() -> int { if (test() && false || !test()) { return 1; } else { return 0; } }",
+        );
+        let instructions = cfg.functions[1]
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instructions);
+        let phi_count = instructions
+            .filter(|instruction| matches!(instruction.kind, InstructionKind::Phi { .. }))
+            .count();
+        assert_eq!(phi_count, 2);
+
+        let branch_count = cfg.functions[1]
+            .blocks
+            .iter()
+            .filter(|block| matches!(block.terminator, Terminator::Branch { .. }))
+            .count();
+        assert_eq!(branch_count, 3);
+    }
+
+    #[test]
+    fn tracks_parameter_and_local_slots() {
+        let cfg = lower_source(
+            "fn main(input: int) -> int { let result = input + 1; result = result * 2; return result; }",
+        );
+        let function = &cfg.functions[0];
+        assert_eq!(function.parameters[0].index, 0);
+        assert_eq!(function.parameters[0].local, LocalId(0));
+        assert_eq!(function.locals.len(), 2);
+        assert_eq!(function.locals[1].id, LocalId(1));
+        assert_eq!(function.locals[1].ty, Type::Int);
+    }
+
+    #[test]
+    fn handles_if_without_else_and_fully_returning_branches() {
+        let cfg = lower_source(
+            "fn both(flag: bool) -> int { if (flag) { return 1; } else { return 2; } }\
+             fn maybe(flag: bool) -> int { if (flag) { return 1; } return 2; }",
+        );
+        let both = &cfg.functions[0];
+        let maybe = &cfg.functions[1];
+
+        assert!(
+            both.blocks
+                .iter()
+                .any(|block| matches!(block.terminator, Terminator::Unreachable))
+        );
+        assert!(
+            !maybe
+                .blocks
+                .iter()
+                .any(|block| matches!(block.terminator, Terminator::Unreachable))
+        );
+        assert!(maybe.blocks.iter().any(|block| {
+            matches!(block.terminator, Terminator::Branch { else_block, .. }
+                if matches!(maybe.blocks[else_block.0].terminator, Terminator::Return(_)))
+        }));
+    }
+
+    #[test]
+    fn rejects_an_ir_function_that_can_fall_through() {
+        let function = IrFunction {
+            id: FunctionId(0),
+            name: Span {
+                offset: 0,
+                length: 1,
+            },
+            parameters: Vec::new(),
+            return_type: Type::Int,
+            body: axle_ir::IrBlock {
+                statements: Vec::new(),
+                span: Span {
+                    offset: 0,
+                    length: 1,
+                },
+            },
+            span: Span {
+                offset: 0,
+                length: 1,
+            },
+        };
+        let error = lower_function(&function, 1).expect_err("missing return should be rejected");
+        assert_eq!(
+            error.message,
+            "function can reach its end without returning"
+        );
+    }
+}
