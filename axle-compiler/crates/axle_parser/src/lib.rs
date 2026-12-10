@@ -1,7 +1,7 @@
 use axle_lexer::{lex, Token, TokenKind};
 use std::fmt;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Span {
     pub offset: usize,
     pub length: usize,
@@ -105,8 +105,12 @@ pub struct Expr {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExprKind {
-    IntegerLiteral,
-    StringLiteral,
+    IntegerLiteral {
+        literal: Span,
+    },
+    StringLiteral {
+        literal: Span,
+    },
     BoolLiteral(bool),
     Variable {
         name: Span,
@@ -496,16 +500,18 @@ impl<'a> Parser<'a> {
         match token.kind {
             TokenKind::IntLiteral => {
                 self.advance();
+                let literal = token_span(&token);
                 Ok(Expr {
-                    kind: ExprKind::IntegerLiteral,
-                    span: token_span(&token),
+                    kind: ExprKind::IntegerLiteral { literal },
+                    span: literal,
                 })
             }
             TokenKind::StringLiteral => {
                 self.advance();
+                let literal = token_span(&token);
                 Ok(Expr {
-                    kind: ExprKind::StringLiteral,
-                    span: token_span(&token),
+                    kind: ExprKind::StringLiteral { literal },
+                    span: literal,
                 })
             }
             TokenKind::True | TokenKind::False => {
@@ -733,7 +739,27 @@ mod tests {
                 ..
             }
         ));
-        assert!(matches!(right.kind, ExprKind::IntegerLiteral));
+        assert!(matches!(right.kind, ExprKind::IntegerLiteral { .. }));
+    }
+
+    #[test]
+    fn preserves_literal_spans_inside_parentheses() {
+        let source = "fn main() -> int { return (42); }";
+        let program = parse(source).unwrap();
+        let StatementKind::Return { value } = &program.functions[0].body.statements[0].kind else {
+            panic!("expected return statement");
+        };
+        let ExprKind::IntegerLiteral { literal } = &value.kind else {
+            panic!("expected integer literal");
+        };
+        assert_eq!(
+            &source[literal.offset..literal.offset + literal.length],
+            "42"
+        );
+        assert_eq!(
+            &source[value.span.offset..value.span.offset + value.span.length],
+            "(42)"
+        );
     }
 
     #[test]

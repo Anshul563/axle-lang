@@ -12,8 +12,11 @@ fn main() -> ExitCode {
         }
         [_, command, path] if command == "parse" => parse_file(path),
         [_, command, path] if command == "check" => check_file(path),
+        [_, command, path] if command == "ir" => ir_file(path),
         _ => {
-            eprintln!("Usage: axle [--version] | axle parse <file.axl> | axle check <file.axl>");
+            eprintln!(
+                "Usage: axle [--version] | axle parse <file.axl> | axle check <file.axl> | axle ir <file.axl>"
+            );
             ExitCode::from(2)
         }
     }
@@ -35,11 +38,46 @@ fn check_file(path: &str) -> ExitCode {
         Err(status) => return status,
     };
 
-    match axle_types::check(&program, &source) {
-        Ok(()) => {
-            println!("Type check passed for {path}");
+    if check_program(&program, &source, path).is_ok() {
+        println!("Type check passed for {path}");
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+fn ir_file(path: &str) -> ExitCode {
+    let (source, program) = match load_program(path) {
+        Ok(parsed) => parsed,
+        Err(status) => return status,
+    };
+    let type_info = match check_program(&program, &source, path) {
+        Ok(type_info) => type_info,
+        Err(status) => return status,
+    };
+
+    match axle_ir::lower(&program, &type_info) {
+        Ok(ir) => {
+            println!("{ir:#?}");
             ExitCode::SUCCESS
         }
+        Err(error) => {
+            eprintln!(
+                "axle: IR lowering failed at byte {}: {}",
+                error.span.offset, error.message
+            );
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn check_program(
+    program: &axle_parser::Program,
+    source: &str,
+    path: &str,
+) -> Result<axle_types::TypeInfo, ExitCode> {
+    match axle_types::check(program, source) {
+        Ok(type_info) => Ok(type_info),
         Err(errors) => {
             for error in errors {
                 eprintln!(
@@ -47,7 +85,7 @@ fn check_file(path: &str) -> ExitCode {
                     error.line, error.column, error.message
                 );
             }
-            ExitCode::FAILURE
+            Err(ExitCode::FAILURE)
         }
     }
 }

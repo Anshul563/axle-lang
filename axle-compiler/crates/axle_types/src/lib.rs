@@ -12,6 +12,24 @@ pub enum Type {
     String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FunctionId(pub usize);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LocalId(pub usize);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SymbolId {
+    Function(FunctionId),
+    Local(LocalId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TypeInfo {
+    pub expression_types: HashMap<Span, Type>,
+    pub symbols: HashMap<Span, SymbolId>,
+}
+
 impl Type {
     fn from_ref(type_ref: TypeRef) -> Self {
         match type_ref.kind {
@@ -51,11 +69,12 @@ impl std::error::Error for TypeError {}
 
 #[derive(Clone)]
 struct FunctionSignature {
+    id: FunctionId,
     parameters: Vec<Type>,
     return_type: Type,
 }
 
-pub fn check(program: &Program, source: &str) -> Result<(), Vec<TypeError>> {
+pub fn check(program: &Program, source: &str) -> Result<TypeInfo, Vec<TypeError>> {
     let mut checker = Checker::new(source);
     checker.collect_function_signatures(program);
 
@@ -64,7 +83,7 @@ pub fn check(program: &Program, source: &str) -> Result<(), Vec<TypeError>> {
     }
 
     if checker.errors.is_empty() {
-        Ok(())
+        Ok(checker.type_info)
     } else {
         Err(checker.errors)
     }
@@ -73,9 +92,17 @@ pub fn check(program: &Program, source: &str) -> Result<(), Vec<TypeError>> {
 struct Checker<'a> {
     source: &'a str,
     functions: HashMap<String, FunctionSignature>,
-    scopes: Vec<HashMap<String, Type>>,
+    scopes: Vec<HashMap<String, LocalSymbol>>,
     return_type: Option<Type>,
+    next_local_id: usize,
+    type_info: TypeInfo,
     errors: Vec<TypeError>,
+}
+
+#[derive(Clone, Copy)]
+struct LocalSymbol {
+    id: LocalId,
+    ty: Type,
 }
 
 impl<'a> Checker<'a> {
@@ -85,14 +112,17 @@ impl<'a> Checker<'a> {
             functions: HashMap::new(),
             scopes: Vec::new(),
             return_type: None,
+            next_local_id: 0,
+            type_info: TypeInfo::default(),
             errors: Vec::new(),
         }
     }
 
     fn collect_function_signatures(&mut self, program: &Program) {
-        for function in &program.functions {
+        for (index, function) in program.functions.iter().enumerate() {
             let name = self.text(function.name).to_owned();
             let signature = FunctionSignature {
+                id: FunctionId(index),
                 parameters: function
                     .parameters
                     .iter()
@@ -103,6 +133,9 @@ impl<'a> Checker<'a> {
             let inserted = match self.functions.entry(name.clone()) {
                 std::collections::hash_map::Entry::Vacant(entry) => {
                     entry.insert(signature);
+                    self.type_info
+                        .symbols
+                        .insert(function.name, SymbolId::Function(FunctionId(index)));
                     true
                 }
                 std::collections::hash_map::Entry::Occupied(_) => false,
@@ -115,6 +148,7 @@ impl<'a> Checker<'a> {
 
     fn check_function(&mut self, function: &Function) {
         self.return_type = Some(Type::from_ref(function.return_type));
+        self.next_local_id = 0;
         self.scopes.clear();
         self.scopes.push(HashMap::new());
 
@@ -127,7 +161,15 @@ impl<'a> Checker<'a> {
                 .entry(name.clone())
             {
                 std::collections::hash_map::Entry::Vacant(entry) => {
-                    entry.insert(Type::from_ref(parameter.ty));
+                    let id = LocalId(self.next_local_id);
+                    self.next_local_id += 1;
+                    entry.insert(LocalSymbol {
+                        id,
+                        ty: Type::from_ref(parameter.ty),
+                    });
+                    self.type_info
+                        .symbols
+                        .insert(parameter.name, SymbolId::Local(id));
                     true
                 }
                 std::collections::hash_map::Entry::Occupied(_) => false,
@@ -179,10 +221,13 @@ impl<'a> Checker<'a> {
                 if is_duplicate {
                     self.error(*name, format!("duplicate local `{name_text}`"));
                 } else if let Some(ty) = initializer_type {
+                    let id = LocalId(self.next_local_id);
+                    self.next_local_id += 1;
                     self.scopes
                         .last_mut()
                         .expect("function scope exists")
-                        .insert(name_text, ty);
+                        .insert(name_text, LocalSymbol { id, ty });
+                    self.type_info.symbols.insert(*name, SymbolId::Local(id));
                 }
             }
             StatementKind::Assignment { name, value } => {
@@ -191,7 +236,10 @@ impl<'a> Checker<'a> {
                 match self.find_local(&name_text) {
                     None => self.error(*name, format!("unknown local `{name_text}`")),
                     Some(expected) => {
-                        self.require_type(value_type, expected, value.span, "assignment value");
+                        self.type_info
+                            .symbols
+                            .insert(*name, SymbolId::Local(expected.id));
+                        self.require_type(value_type, expected.ty, value.span, "assignment value");
                     }
                 }
             }
@@ -238,14 +286,19 @@ impl<'a> Checker<'a> {
     }
 
     fn check_expression(&mut self, expression: &Expr) -> Option<Type> {
-        match &expression.kind {
-            ExprKind::IntegerLiteral => Some(Type::Int),
-            ExprKind::StringLiteral => Some(Type::String),
+        let ty = match &expression.kind {
+            ExprKind::IntegerLiteral { .. } => Some(Type::Int),
+            ExprKind::StringLiteral { .. } => Some(Type::String),
             ExprKind::BoolLiteral(_) => Some(Type::Bool),
             ExprKind::Variable { name } => {
                 let name_text = self.text(*name).to_owned();
                 match self.find_local(&name_text) {
-                    Some(ty) => Some(ty),
+                    Some(symbol) => {
+                        self.type_info
+                            .symbols
+                            .insert(*name, SymbolId::Local(symbol.id));
+                        Some(symbol.ty)
+                    }
                     None => {
                         self.error(*name, format!("unknown local `{name_text}`"));
                         None
@@ -275,7 +328,11 @@ impl<'a> Checker<'a> {
                 operator,
                 right,
             } => self.check_binary(left, *operator, right, expression.span),
+        };
+        if let Some(ty) = ty {
+            self.type_info.expression_types.insert(expression.span, ty);
         }
+        ty
     }
 
     fn check_call(&mut self, name: Span, arguments: &[Expr]) -> Option<Type> {
@@ -287,6 +344,9 @@ impl<'a> Checker<'a> {
             self.error(name, format!("unknown function `{function_name}`"));
             return None;
         };
+        self.type_info
+            .symbols
+            .insert(name, SymbolId::Function(signature.id));
 
         if arguments.len() != signature.parameters.len() {
             self.error(
@@ -412,7 +472,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn find_local(&self, name: &str) -> Option<Type> {
+    fn find_local(&self, name: &str) -> Option<LocalSymbol> {
         self.scopes
             .iter()
             .rev()
@@ -488,7 +548,7 @@ mod tests {
 
     fn check_source(source: &str) -> Result<(), Vec<TypeError>> {
         let program = parse(source).expect("test source should parse");
-        check(&program, source)
+        check(&program, source).map(|_| ())
     }
 
     #[test]
