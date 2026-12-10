@@ -25,6 +25,24 @@ in parentheses and must have type `bool`. An `else` block is optional.
 
 Comments start with `//` and continue to the end of the line.
 
+## Basic type rules
+
+The `axle check` command verifies types before code generation is available.
+Bindings infer their type from the initializer. Locals are scoped to a block;
+nested blocks may shadow outer locals, but a block cannot declare the same
+local name twice.
+
+- `+`, `-`, `*`, `/`, and `%` operate on `int` values.
+- `<`, `<=`, `>`, and `>=` compare `int` values.
+- `==` and `!=` compare two values of the same type.
+- `&&`, `||`, and `!` operate on `bool` values. `if` and `while` conditions
+  must be `bool`.
+- Function arguments must match the declared parameter types and count.
+  Returned values must match the function's declared return type.
+- Every function must return a value on every path. An `if` is guaranteed to
+  return only when it has an `else` and both branches return. A `while` loop
+  does not guarantee a return.
+
 ## Grammar
 
 The grammar below is EBNF. Terminals in quotes are literal text; `IDENT`,

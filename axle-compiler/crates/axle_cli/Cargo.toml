@@ -6,6 +6,7 @@ edition = "2021"
 [dependencies]
 axle_lexer = { path = "../axle_lexer" }
 axle_parser = { path = "../axle_parser" }
+axle_types = { path = "../axle_types" }
 
 [[bin]]
 name = "axle"

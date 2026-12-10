@@ -7,9 +7,9 @@ can be freed together after a response is sent.
 
 ## Status
 
-Axle is an early prototype. The lexer and parser crates are present, and the CLI
-can parse source files. The type checker, IR, and code generator are not
-implemented yet.
+Axle is an early prototype. The lexer, parser, and type checker crates are
+present; the CLI can parse and type-check source files. The IR and code
+generator are not implemented yet.
 The language definition lives in [`docs/spec.md`](docs/spec.md).
 
 ## Repository layout
@@ -30,6 +30,7 @@ cargo check
 cargo test
 cargo run -p axle_cli --bin axle -- --version
 cargo run -p axle_cli --bin axle -- parse ../examples/hello.axl
+cargo run -p axle_cli --bin axle -- check ../examples/factorial.axl
 ```
 
 Run the documentation site with `cd web && npm run dev`.

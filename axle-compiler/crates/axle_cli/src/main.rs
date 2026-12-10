@@ -11,30 +11,58 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         [_, command, path] if command == "parse" => parse_file(path),
+        [_, command, path] if command == "check" => check_file(path),
         _ => {
-            eprintln!("Usage: axle [--version] | axle parse <file.axl>");
+            eprintln!("Usage: axle [--version] | axle parse <file.axl> | axle check <file.axl>");
             ExitCode::from(2)
         }
     }
 }
 
 fn parse_file(path: &str) -> ExitCode {
-    let source = match fs::read_to_string(path) {
-        Ok(source) => source,
-        Err(error) => {
-            eprintln!("axle: could not read '{path}': {error}");
-            return ExitCode::FAILURE;
-        }
-    };
-
-    match axle_parser::parse(&source) {
-        Ok(program) => {
+    match load_program(path) {
+        Ok((_, program)) => {
             println!("Parsed {} function(s) from {path}", program.functions.len());
             ExitCode::SUCCESS
         }
+        Err(status) => status,
+    }
+}
+
+fn check_file(path: &str) -> ExitCode {
+    let (source, program) = match load_program(path) {
+        Ok(parsed) => parsed,
+        Err(status) => return status,
+    };
+
+    match axle_types::check(&program, &source) {
+        Ok(()) => {
+            println!("Type check passed for {path}");
+            ExitCode::SUCCESS
+        }
+        Err(errors) => {
+            for error in errors {
+                eprintln!(
+                    "axle: {path}:{}:{}: {}",
+                    error.line, error.column, error.message
+                );
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn load_program(path: &str) -> Result<(String, axle_parser::Program), ExitCode> {
+    let source = fs::read_to_string(path).map_err(|error| {
+        eprintln!("axle: could not read '{path}': {error}");
+        ExitCode::FAILURE
+    })?;
+
+    match axle_parser::parse(&source) {
+        Ok(program) => Ok((source, program)),
         Err(error) => {
             eprintln!("axle: {path}:{}:{}: {error}", error.line, error.column);
-            ExitCode::FAILURE
+            Err(ExitCode::FAILURE)
         }
     }
 }
