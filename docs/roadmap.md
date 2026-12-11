@@ -13,8 +13,8 @@ work.
 - **Arrays**: fixed-size stack arrays (`[int; 3]`) with literals, indexing,
   index assignment, copy semantics, and value parameters and returns are done.
   Growable arrays backed by the runtime allocator are next.
-- **Richer strings**: concatenation with `+` is done. Indexing, substring
-  search, and a standard string builder remain.
+- **Richer strings**: concatenation with `+`, `len`, and byte indexing are done.
+  Substring search and a standard string builder remain.
 
 ## Phase 2 — Modularity
 
@@ -62,6 +62,8 @@ pipeline stays sound:
   are not bounds-checked.
 - Array printing and array equality are rejected like their struct
   counterparts.
+- Strings support concatenation, `len`, and single-byte indexing. The builtin
+  `len` also works on fixed-size arrays. Indexes are not bounds-checked.
 
 ## Current constraints (Phase 2, imports)
 

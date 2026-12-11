@@ -26,9 +26,16 @@ pub struct FunctionId(pub usize);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LocalId(pub usize);
 
+/// A compiler-provided function whose behavior is implemented in codegen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Builtin {
+    Length,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SymbolId {
     Function(FunctionId),
+    Builtin(Builtin),
     Local(LocalId),
     Struct(StructId),
 }
@@ -586,15 +593,21 @@ impl<'a> Checker<'a> {
     fn check_index(&mut self, base: &Expr, index: &Expr) -> Option<Type> {
         let base_type = self.check_expression(base);
         let index_type = self.check_expression(index);
-        self.require_type(index_type, Type::Int, index.span, "array index");
 
         match base_type {
-            Some(Type::Array(id)) => self.type_info.arrays.get(id.0).map(|array| array.element),
+            Some(Type::Array(id)) => {
+                self.require_type(index_type, Type::Int, index.span, "array index");
+                self.type_info.arrays.get(id.0).map(|array| array.element)
+            }
+            Some(Type::String) => {
+                self.require_type(index_type, Type::Int, index.span, "string index");
+                Some(Type::Int)
+            }
             Some(other) => {
                 self.error(
                     base.span,
                     format!(
-                        "indexing requires an array, found {}",
+                        "indexing requires an array or string, found {}",
                         self.type_text(other)
                     ),
                 );
@@ -754,6 +767,9 @@ impl<'a> Checker<'a> {
 
     fn check_call(&mut self, name: Span, arguments: &[Expr]) -> Option<Type> {
         let function_name = self.text(name).to_owned();
+        if function_name == "len" && !self.functions.contains_key(&function_name) {
+            return self.check_length_builtin(name, arguments);
+        }
         let Some(signature) = self.functions.get(&function_name).cloned() else {
             for argument in arguments {
                 self.check_expression(argument);
@@ -784,6 +800,44 @@ impl<'a> Checker<'a> {
         }
 
         Some(signature.return_type)
+    }
+
+    fn check_length_builtin(&mut self, name: Span, arguments: &[Expr]) -> Option<Type> {
+        if arguments.len() != 1 {
+            for argument in arguments {
+                self.check_expression(argument);
+            }
+            self.error(
+                name,
+                format!(
+                    "builtin `len` expects 1 argument, found {}",
+                    arguments.len()
+                ),
+            );
+            return None;
+        }
+
+        let argument = &arguments[0];
+        let argument_type = self.check_expression(argument);
+        match argument_type {
+            Some(Type::String | Type::Array(_)) => {
+                self.type_info
+                    .symbols
+                    .insert(name, SymbolId::Builtin(Builtin::Length));
+                Some(Type::Int)
+            }
+            Some(other) => {
+                self.error(
+                    argument.span,
+                    format!(
+                        "`len` expects a string or array, found {}",
+                        self.type_text(other)
+                    ),
+                );
+                None
+            }
+            None => None,
+        }
     }
 
     fn check_binary(
@@ -1280,6 +1334,56 @@ mod tests {
     }
 
     #[test]
+    fn checks_string_length_and_indexing() {
+        check_source(
+            "fn main() -> int {
+                 let text = \"Axle\";
+                 let values = [10, 20, 30];
+                 print(len(text));
+                 print(len(values));
+                 print(len(\"\"));
+                 print(text[0] + text[len(text) - 1]);
+                 return 0;
+             }",
+        )
+        .expect("string length and indexing should type-check");
+
+        let errors = check_source("fn main() -> int { print(len(1)); return 0; }").unwrap_err();
+        assert!(errors.iter().any(|error| error
+            .message
+            .contains("expects a string or array, found int")));
+
+        let errors = check_source("fn main() -> int { print(len()); return 0; }").unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|error| error.message.contains("expects 1 argument, found 0")));
+
+        let errors = check_source(
+            "fn main() -> int {
+                 let text = \"Axle\";
+                 print(text[true]);
+                 return 0;
+             }",
+        )
+        .unwrap_err();
+        assert!(errors.iter().any(|error| error
+            .message
+            .contains("string index must be int, found bool")));
+
+        let errors = check_source(
+            "fn main() -> int {
+                 let text = \"Axle\";
+                 text[0] = 1;
+                 return 0;
+             }",
+        )
+        .unwrap_err();
+        assert!(errors.iter().any(|error| error
+            .message
+            .contains("index assignment requires an array local, found string")));
+    }
+
+    #[test]
     fn checks_array_types_literals_indexing_and_assignment() {
         let source = "fn main() -> int {
             let xs: [int; 3] = [1, 2, 3];
@@ -1330,7 +1434,7 @@ mod tests {
         .unwrap_err();
         assert!(errors.iter().any(|error| error
             .message
-            .contains("indexing requires an array, found int")));
+            .contains("indexing requires an array or string, found int")));
 
         let errors = check_source(
             "fn main() -> int {

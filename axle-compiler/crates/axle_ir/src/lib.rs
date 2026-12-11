@@ -2,7 +2,7 @@ use axle_parser::{
     BinaryOperator, Block, Expr, ExprKind, Program, Span, Statement, StatementKind, TypeRef,
     UnaryOperator,
 };
-use axle_types::{ArrayId, FunctionId, LocalId, StructId, SymbolId, Type, TypeInfo};
+use axle_types::{ArrayId, Builtin, FunctionId, LocalId, StructId, SymbolId, Type, TypeInfo};
 use std::fmt;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,6 +134,9 @@ pub enum IrExprKind {
     StructLiteral {
         struct_id: StructId,
         fields: Vec<IrExpr>,
+    },
+    Length {
+        value: Box<IrExpr>,
     },
     Call {
         function: FunctionId,
@@ -381,13 +384,30 @@ fn lower_expression(expression: &Expr, type_info: &TypeInfo) -> Result<IrExpr, L
                 })?;
             IrExprKind::StructLiteral { struct_id, fields }
         }
-        ExprKind::Call { name, arguments } => IrExprKind::Call {
-            function: function_id(type_info, *name)?,
-            arguments: arguments
-                .iter()
-                .map(|argument| lower_expression(argument, type_info))
-                .collect::<Result<_, _>>()?,
-        },
+        ExprKind::Call { name, arguments } => {
+            if matches!(
+                type_info.symbols.get(name),
+                Some(SymbolId::Builtin(Builtin::Length))
+            ) {
+                let Some(argument) = arguments.first() else {
+                    return Err(LowerError {
+                        span: *name,
+                        message: "builtin `len` is missing its argument",
+                    });
+                };
+                IrExprKind::Length {
+                    value: Box::new(lower_expression(argument, type_info)?),
+                }
+            } else {
+                IrExprKind::Call {
+                    function: function_id(type_info, *name)?,
+                    arguments: arguments
+                        .iter()
+                        .map(|argument| lower_expression(argument, type_info))
+                        .collect::<Result<_, _>>()?,
+                }
+            }
+        }
         ExprKind::Unary { operator, operand } => IrExprKind::Unary {
             operator: lower_unary_operator(*operator),
             operand: Box::new(lower_expression(operand, type_info)?),
@@ -420,7 +440,7 @@ fn lower_expression(expression: &Expr, type_info: &TypeInfo) -> Result<IrExpr, L
 fn function_id(type_info: &TypeInfo, span: Span) -> Result<FunctionId, LowerError> {
     match type_info.symbols.get(&span) {
         Some(SymbolId::Function(id)) => Ok(*id),
-        Some(SymbolId::Local(_) | SymbolId::Struct(_)) => Err(LowerError {
+        Some(SymbolId::Builtin(_) | SymbolId::Local(_) | SymbolId::Struct(_)) => Err(LowerError {
             span,
             message: "expected a function resolution",
         }),
@@ -434,10 +454,12 @@ fn function_id(type_info: &TypeInfo, span: Span) -> Result<FunctionId, LowerErro
 fn struct_id(type_info: &TypeInfo, span: Span) -> Result<StructId, LowerError> {
     match type_info.symbols.get(&span) {
         Some(SymbolId::Struct(id)) => Ok(*id),
-        Some(SymbolId::Function(_) | SymbolId::Local(_)) => Err(LowerError {
-            span,
-            message: "expected a struct resolution",
-        }),
+        Some(SymbolId::Function(_) | SymbolId::Builtin(_) | SymbolId::Local(_)) => {
+            Err(LowerError {
+                span,
+                message: "expected a struct resolution",
+            })
+        }
         None => Err(LowerError {
             span,
             message: "missing struct resolution",
@@ -463,10 +485,12 @@ fn field_index(type_info: &TypeInfo, span: Span) -> Result<usize, LowerError> {
 fn local_id(type_info: &TypeInfo, span: Span) -> Result<LocalId, LowerError> {
     match type_info.symbols.get(&span) {
         Some(SymbolId::Local(id)) => Ok(*id),
-        Some(SymbolId::Function(_) | SymbolId::Struct(_)) => Err(LowerError {
-            span,
-            message: "expected a local resolution",
-        }),
+        Some(SymbolId::Function(_) | SymbolId::Builtin(_) | SymbolId::Struct(_)) => {
+            Err(LowerError {
+                span,
+                message: "expected a local resolution",
+            })
+        }
         None => Err(LowerError {
             span,
             message: "missing local resolution",
@@ -697,5 +721,44 @@ mod tests {
         else {
             panic!("expected an index return value");
         };
+    }
+
+    #[test]
+    fn lowers_length_builtin_and_string_indexing() {
+        let ir = lower_source(
+            "fn main() -> int {
+                 let text = \"Axle\";
+                 print(len(text));
+                 print(len([1, 2]));
+                 return text[0];
+             }",
+        );
+
+        let statements = &ir.functions[0].body.statements;
+        let IrStatementKind::Print {
+            value:
+                IrExpr {
+                    kind: IrExprKind::Length { value },
+                    ty: Type::Int,
+                    ..
+                },
+        } = &statements[1].kind
+        else {
+            panic!("expected a length print");
+        };
+        assert_eq!(value.ty, Type::String);
+
+        let IrStatementKind::Return {
+            value:
+                IrExpr {
+                    kind: IrExprKind::Index { base, .. },
+                    ty: Type::Int,
+                    ..
+                },
+        } = &statements[3].kind
+        else {
+            panic!("expected a string index return value");
+        };
+        assert_eq!(base.ty, Type::String);
     }
 }

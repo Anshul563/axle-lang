@@ -1,0 +1,18 @@
+fn main() -> int {
+    let text = "AxleLang";
+    print(len(text));
+    print(text[0]);
+    print(text[4]);
+    print(len([1, 2, 3]));
+
+    let i = 0;
+    let uppercase_l = 0;
+    while (i < len(text)) {
+        if (text[i] == 76) {
+            uppercase_l = uppercase_l + 1;
+        }
+        i = i + 1;
+    }
+    print(uppercase_l);
+    return 0;
+}

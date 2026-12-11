@@ -150,6 +150,10 @@ pub enum InstructionKind {
         index: ValueId,
         ty: Type,
     },
+    Length {
+        result: ValueId,
+        value: ValueId,
+    },
     StoreIndex {
         base: ValueId,
         index: ValueId,
@@ -657,6 +661,12 @@ impl FunctionBuilder {
                 )?;
                 Ok(result)
             }
+            IrExprKind::Length { value } => {
+                let value = self.lower_expression(value)?;
+                let result = self.fresh_value();
+                self.emit(InstructionKind::Length { result, value }, expression.span)?;
+                Ok(result)
+            }
             IrExprKind::ArrayLiteral { elements } => {
                 let Type::Array(array_id) = expression.ty else {
                     return Err(CfgError {
@@ -1079,6 +1089,36 @@ mod tests {
             instructions
                 .iter()
                 .any(|kind| matches!(kind, InstructionKind::StoreIndex { .. }))
+        );
+    }
+
+    #[test]
+    fn lowers_length_and_string_index_loads() {
+        let cfg = lower_source(
+            "fn main() -> int {
+                 let text = \"Axle\";
+                 print(len(text));
+                 print(len([1, 2]));
+                 return text[1];
+             }",
+        );
+
+        let instructions: Vec<&InstructionKind> = cfg.functions[0]
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instructions)
+            .map(|instruction| &instruction.kind)
+            .collect();
+
+        assert!(
+            instructions
+                .iter()
+                .any(|kind| matches!(kind, InstructionKind::Length { .. }))
+        );
+        assert!(
+            instructions
+                .iter()
+                .any(|kind| matches!(kind, InstructionKind::LoadIndex { ty: Type::Int, .. }))
         );
     }
 }

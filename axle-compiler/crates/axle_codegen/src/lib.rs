@@ -574,26 +574,73 @@ impl ModuleEmitter<'_> {
                 let base_type = *value_types.get(base).ok_or_else(|| {
                     self.error(instruction.span, "index base has no value definition")
                 })?;
-                let Type::Array(id) = base_type else {
-                    return Err(self.error(instruction.span, "index load base is not an array"));
-                };
-                let layout = *self.array_layout(id, instruction.span)?;
-                if layout.element != *ty {
-                    return Err(self.error(
-                        instruction.span,
-                        "array element type does not match index load",
-                    ));
+                match base_type {
+                    Type::Array(id) => {
+                        let layout = *self.array_layout(id, instruction.span)?;
+                        if layout.element != *ty {
+                            return Err(self.error(
+                                instruction.span,
+                                "array element type does not match index load",
+                            ));
+                        }
+                        self.require_value_type(value_types, *index, Type::Int, instruction.span)?;
+                        let address = self.index_address(*base, *index, output);
+                        writeln!(
+                            output,
+                            "\t%v{} ={} {} {address}",
+                            result.0,
+                            qbe_type(*ty),
+                            load_instruction(*ty)
+                        )
+                        .expect("writing to a String cannot fail");
+                    }
+                    Type::String => {
+                        if *ty != Type::Int {
+                            return Err(
+                                self.error(instruction.span, "string index must load an int value")
+                            );
+                        }
+                        self.require_value_type(value_types, *index, Type::Int, instruction.span)?;
+                        let data = self.fresh_scratch();
+                        let address = self.fresh_scratch();
+                        writeln!(output, "\t{data} =l loadl %v{}", base.0)
+                            .expect("writing to a String cannot fail");
+                        writeln!(output, "\t{address} =l add {data}, %v{}", index.0)
+                            .expect("writing to a String cannot fail");
+                        writeln!(output, "\t%v{} =l loadub {address}", result.0)
+                            .expect("writing to a String cannot fail");
+                    }
+                    _ => {
+                        return Err(self.error(
+                            instruction.span,
+                            "index load base is not an array or string",
+                        ));
+                    }
                 }
-                self.require_value_type(value_types, *index, Type::Int, instruction.span)?;
-                let address = self.index_address(*base, *index, output);
-                writeln!(
-                    output,
-                    "\t%v{} ={} {} {address}",
-                    result.0,
-                    qbe_type(*ty),
-                    load_instruction(*ty)
-                )
-                .expect("writing to a String cannot fail");
+            }
+            InstructionKind::Length { result, value } => {
+                let base_type = *value_types.get(value).ok_or_else(|| {
+                    self.error(instruction.span, "`len` operand has no value definition")
+                })?;
+                match base_type {
+                    Type::String => {
+                        let length_address = self.fresh_scratch();
+                        writeln!(output, "\t{length_address} =l add %v{}, 8", value.0)
+                            .expect("writing to a String cannot fail");
+                        writeln!(output, "\t%v{} =l loadl {length_address}", result.0)
+                            .expect("writing to a String cannot fail");
+                    }
+                    Type::Array(id) => {
+                        let layout = self.array_layout(id, instruction.span)?;
+                        writeln!(output, "\t%v{} =l copy {}", result.0, layout.length)
+                            .expect("writing to a String cannot fail");
+                    }
+                    _ => {
+                        return Err(
+                            self.error(instruction.span, "`len` operand is not an array or string")
+                        );
+                    }
+                }
             }
             InstructionKind::StoreIndex { base, index, value } => {
                 let base_type = *value_types.get(base).ok_or_else(|| {
@@ -1062,6 +1109,7 @@ fn collect_value_types(function: &CfgFunction) -> Result<HashMap<ValueId, Type>,
                 } => Some((*result, Type::Array(*array_id))),
                 InstructionKind::LoadField { result, ty, .. }
                 | InstructionKind::LoadIndex { result, ty, .. } => Some((*result, *ty)),
+                InstructionKind::Length { result, .. } => Some((*result, Type::Int)),
                 InstructionKind::StoreLocal { .. }
                 | InstructionKind::StoreField { .. }
                 | InstructionKind::StoreIndex { .. }
@@ -1296,5 +1344,22 @@ mod tests {
         assert!(output.contains("add %v"));
         assert!(output.contains("storel"));
         assert!(output.contains("loadl"));
+    }
+
+    #[test]
+    fn emits_length_and_string_index_access() {
+        let output = emit_source(
+            "fn main() -> int {
+                 let text = \"Axle\";
+                 print(len(text));
+                 print(len([1, 2]));
+                 return text[1];
+             }",
+        )
+        .expect("string operations should emit QBE");
+
+        assert!(output.contains("call $axle_print_int(l %v"));
+        assert!(output.contains("=l loadub"));
+        assert!(output.contains("=l copy 2"));
     }
 }

@@ -9,10 +9,10 @@ can be freed together after a response is sent.
 
 Axle is an early prototype. The lexer, parser, type checker, structured IR,
 control-flow graph lowering, and a CFG optimizer are present. The language
-supports `int`, `bool`, `string`, string concatenation, functions, control flow,
-flat structs with field access and assignment, fixed-size stack arrays with
-indexing, and multi-file programs joined with `import`. Structs and arrays can
-cross function boundaries by value. The
+supports `int`, `bool`, `string`, string concatenation, `len`, byte indexing,
+functions, control flow, flat structs with field access and assignment,
+fixed-size stack arrays with indexing, and multi-file programs joined with
+`import`. Structs and arrays can cross function boundaries by value. The
 optimizer folds constants, propagates constant locals, removes unreachable
 blocks and dead stores, and eliminates unused values. The CLI can emit QBE IL,
 build native executables for 64-bit Linux (amd64 SysV), and run the language

@@ -210,6 +210,7 @@ fn fold_instruction(
         | InstructionKind::StoreField { .. }
         | InstructionKind::ArrayLiteral { .. }
         | InstructionKind::LoadIndex { .. }
+        | InstructionKind::Length { .. }
         | InstructionKind::StoreIndex { .. }
         | InstructionKind::Print { .. } => {}
     }
@@ -625,7 +626,8 @@ fn eliminate_dead_values(function: &mut CfgFunction, stats: &mut OptimizeStats) 
                     | InstructionKind::StructLiteral { result, .. }
                     | InstructionKind::ArrayLiteral { result, .. }
                     | InstructionKind::LoadField { result, .. }
-                    | InstructionKind::LoadIndex { result, .. } => Some(*result),
+                    | InstructionKind::LoadIndex { result, .. }
+                    | InstructionKind::Length { result, .. } => Some(*result),
                     InstructionKind::StoreLocal { .. }
                     | InstructionKind::StoreField { .. }
                     | InstructionKind::StoreIndex { .. }
@@ -688,6 +690,9 @@ fn collect_used_values(function: &CfgFunction) -> HashSet<ValueId> {
                 InstructionKind::LoadIndex { base, index, .. } => {
                     used.insert(*base);
                     used.insert(*index);
+                }
+                InstructionKind::Length { value, .. } => {
+                    used.insert(*value);
                 }
                 InstructionKind::StoreIndex { base, index, value } => {
                     used.insert(*base);
@@ -937,6 +942,9 @@ fn apply_renames(
                 InstructionKind::LoadIndex { base, index, .. } => {
                     *base = resolve_value(*base, renames)?;
                     *index = resolve_value(*index, renames)?;
+                }
+                InstructionKind::Length { value, .. } => {
+                    *value = resolve_value(*value, renames)?;
                 }
                 InstructionKind::StoreIndex { base, index, value } => {
                     *base = resolve_value(*base, renames)?;
@@ -1605,6 +1613,38 @@ mod tests {
             0
         );
         assert!(stats.removed_dead_stores >= 1);
+        assert!(stats.removed_dead_values >= 1);
+    }
+
+    #[test]
+    fn preserves_used_length_and_removes_unused_length() {
+        let (program, _) = optimize_source(
+            "fn main() -> int {
+                 let text = \"Axle\";
+                 print(len(text));
+                 return text[0];
+             }",
+        );
+        assert!(
+            instruction_count(&program, |kind| matches!(
+                kind,
+                InstructionKind::Length { .. }
+            )) > 0
+        );
+
+        let (program, stats) = optimize_source(
+            "fn main() -> int {
+                 let unused = len(\"Axle\");
+                 return 0;
+             }",
+        );
+        assert_eq!(
+            instruction_count(&program, |kind| matches!(
+                kind,
+                InstructionKind::Length { .. }
+            )),
+            0
+        );
         assert!(stats.removed_dead_values >= 1);
     }
 }

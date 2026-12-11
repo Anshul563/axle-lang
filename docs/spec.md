@@ -12,7 +12,9 @@ functions, control flow, comments, and printing.
 - `string` is a sequence of characters written between double quotes. Strings
   cannot contain a quote or a line break; this version has no escape sequences.
   Two strings are concatenated with `+`. Concatenation allocates a new string;
-  this memory is not reclaimed until arenas are added.
+  this memory is not reclaimed until arenas are added. `len(text)` returns the
+  length of a string in bytes, and `text[index]` reads a single UTF-8 byte as an
+  `int`. Indexing is not bounds-checked, and strings are immutable.
 - A struct is a named record declared with `struct Name { ... }`. Its fields
   have type `int`, `bool`, or `string` in this version. Struct values are copied
   on assignment and can be read and written field by field.
@@ -66,6 +68,9 @@ local name twice.
 - An array literal must contain at least one value; all values must have the
   same element type. The declared length must match the literal length. Indexes
   must be `int` values.
+- `len(value)` accepts a string or a fixed-size array and returns its length in
+  bytes or elements as an `int`. A user-defined function named `len` takes
+  precedence over the builtin.
 - Struct and array values cannot be printed or compared with `==`/`!=` in this
   version.
 - Structs and arrays are passed to functions by value: the callee receives its
@@ -280,6 +285,29 @@ fn main() -> int {
 
     let names = ["Axle", "Lang"];
     print(names[1]);
+    return 0;
+}
+```
+
+### String operations
+
+```axl
+fn count_letter(text: string, letter: int) -> int {
+    let index = 0;
+    let count = 0;
+    while (index < len(text)) {
+        if (text[index] == letter) {
+            count = count + 1;
+        }
+        index = index + 1;
+    }
+    return count;
+}
+
+fn main() -> int {
+    print(len("Axle"));
+    print("Axle"[0]);
+    print(count_letter("banana", 97));
     return 0;
 }
 ```
