@@ -656,6 +656,21 @@ impl ModuleEmitter<'_> {
             return Err(self.error(span, "binary operands have different types"));
         }
 
+        if operator == IrBinaryOperator::Add && left_type == Type::String {
+            if result_type != Type::String {
+                return Err(self.error(span, "string concatenation result must be string"));
+            }
+            let (left_data, left_length) = self.emit_string_parts(left, output)?;
+            let (right_data, right_length) = self.emit_string_parts(right, output)?;
+            writeln!(
+                output,
+                "\t%v{} =l call $axle_string_concat(l {left_data}, l {left_length}, l {right_data}, l {right_length})",
+                result.0
+            )
+            .expect("writing to a String cannot fail");
+            return Ok(());
+        }
+
         if matches!(
             operator,
             IrBinaryOperator::Equal | IrBinaryOperator::NotEqual

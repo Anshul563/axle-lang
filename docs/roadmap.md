@@ -14,8 +14,8 @@ work.
 - **Arrays**: fixed-size stack arrays (`[int; 3]`) with literals, indexing,
   index assignment, and copy semantics are done. Growable arrays backed by the
   runtime allocator are next.
-- **Richer strings**: concatenation, indexing, substring search, and a standard
-  string builder.
+- **Richer strings**: concatenation with `+` is done. Indexing, substring
+  search, and a standard string builder remain.
 
 ## Phase 2 — Modularity
 

@@ -11,6 +11,8 @@ functions, control flow, comments, and printing.
 - `bool` has the values `true` and `false`.
 - `string` is a sequence of characters written between double quotes. Strings
   cannot contain a quote or a line break; this version has no escape sequences.
+  Two strings are concatenated with `+`. Concatenation allocates a new string;
+  this memory is not reclaimed until arenas are added.
 - A struct is a named record declared with `struct Name { ... }`. Its fields
   have type `int`, `bool`, or `string` in this version. Struct values are copied
   on assignment and can be read and written field by field.
@@ -42,7 +44,8 @@ Bindings infer their type from the initializer. Locals are scoped to a block;
 nested blocks may shadow outer locals, but a block cannot declare the same
 local name twice.
 
-- `+`, `-`, `*`, `/`, and `%` operate on `int` values.
+- `+` adds `int` values or concatenates two `string` values. `-`, `*`, `/`, and
+  `%` operate on `int` values.
 - `<`, `<=`, `>`, and `>=` compare `int` values.
 - `==` and `!=` compare two values of the same type. String equality compares
   their UTF-8 byte sequences.

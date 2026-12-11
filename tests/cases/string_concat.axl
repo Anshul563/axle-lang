@@ -1,0 +1,12 @@
+fn greet(name: string) -> int {
+    let message = "Hello, " + name + "!";
+    print(message);
+    print("Axle" + "Lang");
+    let empty = "";
+    print(empty + "!");
+    return 0;
+}
+
+fn main() -> int {
+    return greet("world");
+}

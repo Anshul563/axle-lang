@@ -826,6 +826,21 @@ impl<'a> Checker<'a> {
         };
 
         match operator {
+            BinaryOperator::Add if left_type == Type::String || right_type == Type::String => {
+                if left_type == Type::String && right_type == Type::String {
+                    Some(Type::String)
+                } else {
+                    self.error(
+                        span,
+                        format!(
+                            "operator `+` requires both operands to be int or both string, found {} and {}",
+                            self.type_text(left_type),
+                            self.type_text(right_type)
+                        ),
+                    );
+                    None
+                }
+            }
             BinaryOperator::Add
             | BinaryOperator::Subtract
             | BinaryOperator::Multiply
@@ -1256,6 +1271,31 @@ mod tests {
         assert!(errors
             .iter()
             .any(|error| error.message.contains("struct values cannot be compared")));
+    }
+
+    #[test]
+    fn checks_string_concatenation() {
+        check_source(
+            "fn greet(name: string) -> int {
+                 let message = \"Hello, \" + name + \"!\";
+                 print(message + \"\");
+                 return 0;
+             }
+             fn main() -> int { return greet(\"world\"); }",
+        )
+        .expect("string concatenation should type-check");
+
+        let errors = check_source(
+            "fn main() -> int {
+                 let message = \"count: \" + 1;
+                 print(message);
+                 return 0;
+             }",
+        )
+        .unwrap_err();
+        assert!(errors.iter().any(|error| error
+            .message
+            .contains("both operands to be int or both string")));
     }
 
     #[test]

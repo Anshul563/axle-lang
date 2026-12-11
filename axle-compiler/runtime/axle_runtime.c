@@ -1,7 +1,25 @@
 #include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+
+typedef struct {
+    unsigned char *data;
+    uint64_t length;
+} axle_string;
+
+static axle_string *axle_alloc_string(uint64_t length) {
+    axle_string *value = malloc(sizeof(axle_string));
+    unsigned char *data = malloc(length == 0 ? 1 : (size_t)length);
+    if (value == NULL || data == NULL) {
+        fputs("axle: out of memory\n", stderr);
+        abort();
+    }
+    value->data = data;
+    value->length = length;
+    return value;
+}
 
 void axle_print_int(int64_t value) {
     printf("%" PRId64 "\n", value);
@@ -26,4 +44,20 @@ int32_t axle_string_equal(
 ) {
     return left_length == right_length
         && (left_length == 0 || memcmp(left, right, (size_t)left_length) == 0);
+}
+
+unsigned char *axle_string_concat(
+    const unsigned char *left,
+    uint64_t left_length,
+    const unsigned char *right,
+    uint64_t right_length
+) {
+    axle_string *result = axle_alloc_string(left_length + right_length);
+    if (left_length != 0) {
+        memcpy(result->data, left, (size_t)left_length);
+    }
+    if (right_length != 0) {
+        memcpy(result->data + left_length, right, (size_t)right_length);
+    }
+    return (unsigned char *)result;
 }
