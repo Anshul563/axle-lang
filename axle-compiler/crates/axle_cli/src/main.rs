@@ -33,6 +33,10 @@ fn main() -> ExitCode {
         [_, command, path] if command == "opt" || command == "optimize" => opt_file(path),
         [_, command, path] if command == "qbe" => qbe_file(path),
         [_, command, path] if command == "c" || command == "emit-c" => c_file(path),
+        [_, command, path] if command == "debug-build" => debug_build_file(path, None),
+        [_, command, path, flag, output] if command == "debug-build" && flag == "-o" => {
+            debug_build_file(path, Some(output))
+        }
         [_, command, path] if command == "build" => build_file(path, None),
         [_, command, path, flag, output] if command == "build" && flag == "-o" => {
             build_file(path, Some(output))
@@ -75,6 +79,7 @@ fn print_usage() {
          \x20 qbe <path>                Emit optimized QBE IL\n\
          \x20 c <path>                  Emit the own native C backend\n\
          \x20 build <path> [-o p]       Compile and link a native executable\n\
+         \x20 debug-build <path> [-o p] Build a source-debuggable scalar executable\n\
          \x20 fmt <path>               Format an Axle source file\n\
          \x20 init [path]              Create an Axle package\n\
          \x20 lock [path]              Generate or verify axle.lock\n\
@@ -367,6 +372,100 @@ fn c_file(path: &str) -> ExitCode {
         }
         Err(error) => {
             eprintln!("axle: native backend failed at byte {}: {}", error.span.offset, error.message);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn debug_build_file(path: &str, output: Option<&str>) -> ExitCode {
+    let (unit, cfg) = match load_cfg(path) {
+        Ok(loaded) => loaded,
+        Err(status) => return status,
+    };
+    if unit.segments.len() != 1 {
+        eprintln!(
+            "axle: source-level debug builds currently support one source file without imports"
+        );
+        return ExitCode::FAILURE;
+    }
+
+    let source_path = match unit.segments[0].path.canonicalize() {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!(
+                "axle: could not resolve source path '{}': {error}",
+                unit.segments[0].path.display()
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+    let generated = match axle_codegen::emit_c_with_source_path(
+        &cfg,
+        &unit.code,
+        &source_path.to_string_lossy(),
+    ) {
+        Ok(generated) => generated,
+        Err(error) => {
+            let (file, line, column) = unit.location(error.span.offset);
+            eprintln!(
+                "axle: {file}:{line}:{column}: debug backend failed: {}",
+                error.message
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let output_path = output.map_or_else(
+        || default_output_path(path).with_extension("debug"),
+        PathBuf::from,
+    );
+    if let Some(parent) = output_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            if let Err(error) = fs::create_dir_all(parent) {
+                eprintln!(
+                    "axle: could not create output directory '{}': {error}",
+                    parent.display()
+                );
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
+    let directory = match build_temp_directory() {
+        Ok(directory) => directory,
+        Err(error) => {
+            eprintln!("axle: debug build failed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let generated_path = directory.join("axle_debug.c");
+    let result = (|| {
+        fs::write(&generated_path, generated)
+            .map_err(|error| format!("could not write debug C source: {error}"))?;
+        let compiler = env::var("AXLE_CC")
+            .or_else(|_| env::var("CC"))
+            .unwrap_or_else(|_| "cc".to_owned());
+        run_tool(
+            &compiler,
+            &[
+                "-g".to_owned(),
+                "-O0".to_owned(),
+                "-fno-omit-frame-pointer".to_owned(),
+                generated_path.display().to_string(),
+                "-o".to_owned(),
+                output_path.display().to_string(),
+            ],
+        )
+    })();
+    let _ = fs::remove_dir_all(&directory);
+
+    match result {
+        Ok(()) => {
+            println!("Built debug executable {}", output_path.display());
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("axle: debug build failed: {error}");
             ExitCode::FAILURE
         }
     }

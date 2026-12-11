@@ -1,15 +1,37 @@
 {
   "name": "axle-language",
   "displayName": "Axle Language",
-  "description": "Syntax highlighting for the Axle programming language",
-  "version": "0.1.1",
+  "description": "Syntax highlighting, code completions, and source debugging for Axle",
+  "version": "0.1.2",
   "publisher": "anshulll84",
   "icon": "icons/axle.png",
+  "main": "./extension.js",
   "engines": {
     "vscode": "^1.85.0"
   },
+  "extensionDependencies": ["ms-vscode.cpptools"],
+  "activationEvents": ["onLanguage:axle", "onCommand:axle.debugCurrentFile"],
   "categories": ["Programming Languages"],
   "contributes": {
+    "commands": [{
+      "command": "axle.debugCurrentFile",
+      "title": "Axle: Debug Current File"
+    }],
+    "configuration": {
+      "title": "Axle",
+      "properties": {
+        "axle.compilerPath": {
+          "type": "string",
+          "default": "axle",
+          "description": "Path to the Axle compiler executable."
+        },
+        "axle.debuggerPath": {
+          "type": "string",
+          "default": "gdb",
+          "description": "Path to GDB used for Axle source debugging."
+        }
+      }
+    },
     "languages": [{
       "id": "axle",
       "aliases": ["Axle", "axle"],

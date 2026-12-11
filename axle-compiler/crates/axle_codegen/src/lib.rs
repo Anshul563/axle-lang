@@ -53,6 +53,22 @@ pub fn emit_qbe(program: &CfgProgram, source: &str) -> Result<String, CodegenErr
 /// This is the first native backend written inside the Axle compiler itself;
 /// aggregate, async, and service instructions remain QBE-only.
 pub fn emit_c(program: &CfgProgram, source: &str) -> Result<String, CodegenError> {
+    emit_c_inner(program, source, None)
+}
+
+pub fn emit_c_with_source_path(
+    program: &CfgProgram,
+    source: &str,
+    source_path: &str,
+) -> Result<String, CodegenError> {
+    emit_c_inner(program, source, Some(source_path))
+}
+
+fn emit_c_inner(
+    program: &CfgProgram,
+    source: &str,
+    source_path: Option<&str>,
+) -> Result<String, CodegenError> {
     let mut output = String::from(
         "#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n\n",
     );
@@ -83,7 +99,33 @@ pub fn emit_c(program: &CfgProgram, source: &str) -> Result<String, CodegenError
             )
             .expect("writing to a String cannot fail");
         }
+        let value_types = collect_value_types(function)?;
         output.push_str(") {\n");
+        let local_identifiers = function
+            .locals
+            .iter()
+            .map(|local| source_local_identifier(source, local))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut identifier_counts = HashMap::new();
+        for identifier in &local_identifiers {
+            *identifier_counts
+                .entry(identifier.clone())
+                .or_insert(0usize) += 1;
+        }
+        let local_names = function
+            .locals
+            .iter()
+            .zip(local_identifiers)
+            .map(|(local, identifier)| {
+                let unique = identifier_counts[&identifier] == 1;
+                let name = if unique && is_safe_c_local_name(&identifier) {
+                    identifier
+                } else {
+                    format!("axle_local_{identifier}_{}", local.id.0)
+                };
+                (local.id, name)
+            })
+            .collect::<HashMap<_, _>>();
         for local in &function.locals {
             if c_scalar_type(local.ty) == "void*" {
                 return Err(CodegenError {
@@ -91,17 +133,23 @@ pub fn emit_c(program: &CfgProgram, source: &str) -> Result<String, CodegenError
                     message: "own native backend does not support aggregate locals".to_owned(),
                 });
             }
-            writeln!(output, "    {} local{};", c_scalar_type(local.ty), local.id.0)
-                .expect("writing to a String cannot fail");
-        }
-        for parameter in &function.parameters {
             writeln!(
                 output,
-                "    local{} = p{};",
-                parameter.local.0,
-                parameter.index
+                "    {} {};",
+                c_scalar_type(local.ty),
+                local_names[&local.id]
             )
             .expect("writing to a String cannot fail");
+        }
+        for parameter in &function.parameters {
+            let local_name = local_names
+                .get(&parameter.local)
+                .ok_or_else(|| CodegenError {
+                    span: parameter.span,
+                    message: "parameter has no matching local slot".to_owned(),
+                })?;
+            writeln!(output, "    {local_name} = p{};", parameter.index)
+                .expect("writing to a String cannot fail");
         }
         writeln!(output, "    goto block{};", function.entry.0)
             .expect("writing to a String cannot fail");
@@ -125,14 +173,28 @@ pub fn emit_c(program: &CfgProgram, source: &str) -> Result<String, CodegenError
         }
         for block in &function.blocks {
             if referenced_blocks.contains(&block.id) {
-                writeln!(output, "block{}:", block.id.0)
-                    .expect("writing to a String cannot fail");
+                if let Some(source_path) = source_path {
+                    emit_c_line_directive(&mut output, source, source_path, block.span)?;
+                }
+                writeln!(output, "block{}:", block.id.0).expect("writing to a String cannot fail");
             } else {
                 writeln!(output, "/* block{} */", block.id.0)
                     .expect("writing to a String cannot fail");
             }
             for instruction in &block.instructions {
-                emit_c_instruction(instruction, source, &mut output)?;
+                if let Some(source_path) = source_path {
+                    emit_c_line_directive(&mut output, source, source_path, instruction.span)?;
+                }
+                emit_c_instruction(
+                    instruction,
+                    source,
+                    &local_names,
+                    &value_types,
+                    &mut output,
+                )?;
+            }
+            if let Some(source_path) = source_path {
+                emit_c_line_directive(&mut output, source, source_path, block.span)?;
             }
             match &block.terminator {
                 Terminator::Goto(target) => {
@@ -177,6 +239,117 @@ pub fn emit_c(program: &CfgProgram, source: &str) -> Result<String, CodegenError
     Ok(output)
 }
 
+fn source_local_identifier(
+    source: &str,
+    local: &axle_cfg::CfgLocal,
+) -> Result<String, CodegenError> {
+    let declaration = source_text(source, local.name)?.trim();
+    let name = declaration
+        .strip_prefix("let ")
+        .map_or(declaration, |text| text.trim_start());
+    let identifier = name
+        .chars()
+        .take_while(|character| character.is_ascii_alphanumeric() || *character == '_')
+        .collect::<String>();
+    Ok(if identifier.is_empty() {
+        "value".to_owned()
+    } else {
+        identifier
+    })
+}
+
+fn is_safe_c_local_name(name: &str) -> bool {
+    const KEYWORDS: &[&str] = &[
+        "auto",
+        "break",
+        "case",
+        "char",
+        "const",
+        "continue",
+        "default",
+        "do",
+        "double",
+        "else",
+        "enum",
+        "extern",
+        "float",
+        "for",
+        "goto",
+        "if",
+        "inline",
+        "int",
+        "long",
+        "register",
+        "restrict",
+        "return",
+        "short",
+        "signed",
+        "sizeof",
+        "static",
+        "struct",
+        "switch",
+        "typedef",
+        "union",
+        "unsigned",
+        "void",
+        "volatile",
+        "while",
+        "abort",
+        "int32_t",
+        "int64_t",
+        "printf",
+        "size_t",
+        "uint64_t",
+        "NULL",
+        "EOF",
+        "stdin",
+        "stdout",
+        "stderr",
+        "_Alignas",
+        "_Alignof",
+        "_Atomic",
+        "_Bool",
+        "_Complex",
+        "_Generic",
+        "_Imaginary",
+        "_Noreturn",
+        "_Static_assert",
+        "_Thread_local",
+    ];
+    let generated_name = name
+        .strip_prefix('v')
+        .or_else(|| name.strip_prefix('p'))
+        .is_some_and(|suffix| {
+            !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+        });
+    !name.starts_with('_')
+        && !KEYWORDS.contains(&name)
+        && !generated_name
+        && !name.strip_prefix("axle_fn").is_some_and(|suffix| {
+            !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
+fn emit_c_line_directive(
+    output: &mut String,
+    source: &str,
+    source_path: &str,
+    span: Span,
+) -> Result<(), CodegenError> {
+    let prefix = source.get(..span.offset).ok_or_else(|| CodegenError {
+        span,
+        message: "source span is outside the input".to_owned(),
+    })?;
+    let line = prefix.bytes().filter(|byte| *byte == b'\n').count() + 1;
+    let escaped_path = source_path
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r");
+    writeln!(output, "#line {line} \"{escaped_path}\"").expect("writing to a String cannot fail");
+    Ok(())
+}
+
 fn c_scalar_type(ty: Type) -> &'static str {
     match ty {
         Type::Int => "int64_t",
@@ -203,6 +376,8 @@ fn source_text(source: &str, span: Span) -> Result<&str, CodegenError> {
 fn emit_c_instruction(
     instruction: &Instruction,
     source: &str,
+    local_names: &HashMap<LocalId, String>,
+    value_types: &HashMap<ValueId, Type>,
     output: &mut String,
 ) -> Result<(), CodegenError> {
     match &instruction.kind {
@@ -226,17 +401,24 @@ fn emit_c_instruction(
             .expect("writing to a String cannot fail");
         }
         InstructionKind::LoadLocal { result, local, ty } => {
+            let local_name = local_names.get(local).ok_or_else(|| CodegenError {
+                span: instruction.span,
+                message: "load refers to a missing local slot".to_owned(),
+            })?;
             writeln!(
                 output,
-                "    {} v{} = local{};",
+                "    {} v{} = {local_name};",
                 c_scalar_type(*ty),
-                result.0,
-                local.0
+                result.0
             )
             .expect("writing to a String cannot fail");
         }
         InstructionKind::StoreLocal { local, value } => {
-            writeln!(output, "    local{} = v{};", local.0, value.0)
+            let local_name = local_names.get(local).ok_or_else(|| CodegenError {
+                span: instruction.span,
+                message: "store refers to a missing local slot".to_owned(),
+            })?;
+            writeln!(output, "    {local_name} = v{};", value.0)
                 .expect("writing to a String cannot fail");
         }
         InstructionKind::Call {
@@ -314,8 +496,35 @@ fn emit_c_instruction(
             .expect("writing to a String cannot fail");
         }
         InstructionKind::Print { value } => {
-            writeln!(output, "    printf(\"%lld\\n\", (long long)v{});", value.0)
-                .expect("writing to a String cannot fail");
+            let ty = value_types.get(value).ok_or_else(|| CodegenError {
+                span: instruction.span,
+                message: "print refers to a value without a type".to_owned(),
+            })?;
+            match ty {
+                Type::Int => {
+                    writeln!(output, "    printf(\"%lld\\n\", (long long)v{});", value.0)
+                        .expect("writing to a String cannot fail");
+                }
+                Type::Bool => {
+                    writeln!(
+                        output,
+                        "    printf(\"%s\\n\", v{} ? \"true\" : \"false\");",
+                        value.0
+                    )
+                    .expect("writing to a String cannot fail");
+                }
+                Type::String => {
+                    writeln!(output, "    printf(\"%s\\n\", v{});", value.0)
+                        .expect("writing to a String cannot fail");
+                }
+                _ => {
+                    return Err(CodegenError {
+                        span: instruction.span,
+                        message: "own native backend does not support printing this value"
+                            .to_owned(),
+                    });
+                }
+            }
         }
         InstructionKind::Phi { .. } => {}
         _ => {
@@ -2843,6 +3052,37 @@ mod tests {
         assert!(output.contains("$axle_http_router_add_named_builtin"));
         assert!(output.contains("$axle_http_server_run_builtin"));
         assert!(output.contains("$axle_json_object_builtin"));
+    }
+
+    #[test]
+    fn emits_c_debug_line_directives_for_axle_source() {
+        let source =
+            "fn main() -> int {\n    let value = 2;\n    print(value);\n    return 0;\n}\n";
+        let program = parse(source).expect("source should parse");
+        let type_info = check(&program, source).expect("source should type-check");
+        let ir = lower_ir(&program, &type_info).expect("source should lower to typed IR");
+        let cfg = lower_cfg(&ir).expect("typed IR should lower to CFG");
+        let output = emit_c_with_source_path(&cfg, source, "/tmp/example.axl")
+            .expect("source should emit with debug locations");
+
+        assert!(output.contains("#line 2 \"/tmp/example.axl\""));
+        assert!(output.contains("#line 3 \"/tmp/example.axl\""));
+        assert!(output.contains("#line 4 \"/tmp/example.axl\""));
+        assert!(output.contains("int64_t value;"));
+    }
+
+    #[test]
+    fn emits_c_prints_for_int_bool_and_string_values() {
+        let source = "fn main() -> int { print(7); print(true); print(\"Axle\"); return 0; }";
+        let program = parse(source).expect("source should parse");
+        let type_info = check(&program, source).expect("source should type-check");
+        let ir = lower_ir(&program, &type_info).expect("source should lower to typed IR");
+        let cfg = lower_cfg(&ir).expect("source should lower to CFG");
+        let output = emit_c(&cfg, source).expect("source should emit through the C backend");
+
+        assert!(output.contains("printf(\"%lld\\n\""));
+        assert!(output.contains("\"true\" : \"false\""));
+        assert!(output.contains("printf(\"%s\\n\", v"));
     }
 
     #[test]
