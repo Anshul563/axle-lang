@@ -1,0 +1,4 @@
+fn init() -> int {
+    print("init failed");
+    return 9;
+}

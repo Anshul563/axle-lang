@@ -3,6 +3,9 @@ pub enum TokenKind {
     Fn,
     Struct,
     Import,
+    Mod,
+    Pub,
+    As,
     Let,
     If,
     Else,
@@ -42,6 +45,7 @@ pub enum TokenKind {
     Comma,
     Dot,
     Colon,
+    DoubleColon,
     Semicolon,
     UnknownCharacter,
     UnterminatedString,
@@ -131,6 +135,7 @@ impl<'a> Lexer<'a> {
                 ']' => TokenKind::RightBracket,
                 ',' => TokenKind::Comma,
                 '.' => TokenKind::Dot,
+                ':' if self.take_if(':') => TokenKind::DoubleColon,
                 ':' => TokenKind::Colon,
                 ';' => TokenKind::Semicolon,
                 _ => TokenKind::UnknownCharacter,
@@ -149,6 +154,9 @@ impl<'a> Lexer<'a> {
             "fn" => TokenKind::Fn,
             "struct" => TokenKind::Struct,
             "import" => TokenKind::Import,
+            "mod" => TokenKind::Mod,
+            "pub" => TokenKind::Pub,
+            "as" => TokenKind::As,
             "let" => TokenKind::Let,
             "if" => TokenKind::If,
             "else" => TokenKind::Else,
@@ -256,12 +264,18 @@ mod tests {
 
     #[test]
     fn recognizes_every_keyword_and_identifier() {
-        let source = "fn let if else while return print int bool string true false name _x x9";
+        let source =
+            "fn struct import mod pub as let if else while return print int bool string true false name _x x9";
         let kinds: Vec<_> = lex(source).into_iter().map(|token| token.kind).collect();
         assert_eq!(
             kinds,
             [
                 TokenKind::Fn,
+                TokenKind::Struct,
+                TokenKind::Import,
+                TokenKind::Mod,
+                TokenKind::Pub,
+                TokenKind::As,
                 TokenKind::Let,
                 TokenKind::If,
                 TokenKind::Else,
@@ -283,7 +297,7 @@ mod tests {
 
     #[test]
     fn recognizes_literals_operators_and_punctuation() {
-        let source = "42 \"hi\" + - * / % ! = == != < <= > >= && || -> ( ) { } , : ;";
+        let source = "42 \"hi\" + - * / % ! = == != < <= > >= && || -> ( ) { } , : :: ;";
         let kinds: Vec<_> = lex(source).into_iter().map(|token| token.kind).collect();
         assert_eq!(
             kinds,
@@ -312,6 +326,7 @@ mod tests {
                 TokenKind::RightBrace,
                 TokenKind::Comma,
                 TokenKind::Colon,
+                TokenKind::DoubleColon,
                 TokenKind::Semicolon,
                 TokenKind::Eof,
             ]

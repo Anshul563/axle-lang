@@ -1,0 +1,5 @@
+import "../module_cycle.axl" as app;
+
+pub fn twice() -> int {
+    return app::value() * 2;
+}

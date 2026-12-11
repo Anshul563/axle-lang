@@ -1,11 +1,11 @@
-import "lib/greet.axl";
+import "lib/greet.axl" as greet;
 
 fn main() -> int {
-    let message = greet("Axle");
+    let message = greet::greet("Axle");
     print(message);
-    print(doubled(21));
+    print(greet::doubled(21));
 
-    let greeting = Greeting { prefix: message, count: doubled(2) };
+    let greeting = greet::Greeting { prefix: message, count: greet::doubled(2) };
     print(greeting.prefix);
     print(greeting.count);
     return 0;

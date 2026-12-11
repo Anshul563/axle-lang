@@ -1,8 +1,8 @@
 # Axle language specification 0.1
 
-Axle is a general-purpose language intended for backend services. This initial
-specification defines only the syntax and basic behavior needed for values,
-functions, control flow, comments, and printing.
+Axle is a general-purpose language intended for backend services. This
+specification defines the current core language, including values, control flow,
+modules, and printing.
 
 ## Types and values
 
@@ -45,11 +45,49 @@ in parentheses and must have type `bool`. An `else` block is optional.
 
 ## Imports and modules
 
-A source file can include other files with `import "path";`, where the path is
-resolved relative to the importing file. Imported files contribute their
-functions and structs to the program, and imports are transitive. A file is
-included at most once, even when several files import it or imports form a
-cycle. All files are compiled together as a single program.
+`mod name;` loads `name.axl` beside the current file, or `name/mod.axl` if the
+flat file does not exist. `import "path.axl" as name;` loads an explicit
+relative path; omitting `as name` derives the namespace from the path's file
+name. A module is accessed through its namespace, for example
+`text::join("a", "b")` or `geometry::Point`. `::` separates namespace segments.
+
+Functions and structs are private to their source module unless declared with
+`pub`. Private declarations can be used throughout their own module. A
+different module can name only public functions and structs; all fields of a
+public struct are accessible. Public signatures and public struct fields may
+not expose private struct types.
+
+Modules are loaded once, even when reached through multiple imports or through
+an import cycle; each importing declaration binds its own namespace alias to
+that source module. Native builds compile each source module to a separate QBE
+unit and assembly file, then link the units into one executable.
+
+An optional `fn init() -> int` in a module runs once before `main`. Modules
+initialize in deterministic depth-first postorder: dependencies before their
+importers, with imports visited in source order. A nonzero initializer result
+stops initialization and becomes the process exit status. The language has no
+other top-level executable declarations, so initializers are the only module
+startup behavior.
+An initializer must return `0` for success; any other value is returned as the
+process exit status. Axle source code cannot call `init` directly.
+
+An Axle package has an `axle.toml` manifest and uses `src/main.axl` as its
+executable entry point or `src/lib.axl` as its library entry point. For example:
+
+```toml
+[package]
+name = "service"
+version = "0.1.0"
+
+[dependencies]
+text = "../axle-text"
+```
+
+Dependencies are local paths to package directories containing `src/lib.axl`.
+They are imported by dependency name, such as `import "text";`. Registry
+downloads and version constraints are not implemented. The current manifest
+reader accepts the `[package]` name/version and `[dependencies]` string-path
+subset shown above; it is not a general TOML implementation.
 
 Comments start with `//` and continue to the end of the line.
 
@@ -98,22 +136,24 @@ local name twice.
 The grammar below is EBNF. Terminals in quotes are literal text; `IDENT`,
 `INT_LITERAL`, and `STRING_LITERAL` are lexical tokens. Whitespace and comments
 may appear between tokens. Function calls are restricted to a named function,
-and their optional argument-list parentheses distinguish calls from variables
-with one token of lookahead. At the start of a statement, an `IDENT` followed
-by `=`, `.field =`, or `[index] =` is an assignment; otherwise it starts an
-expression statement. This distinction uses bounded lookahead and no token
-rewind.
+including a qualified name. After a qualified name, one token of lookahead
+distinguishes a call (`(`), struct literal (`{`), or variable reference. At the
+start of a statement, an `IDENT` followed by `=`, `.field =`, or `[index] =`
+is an assignment; otherwise it starts an expression statement. These
+distinctions use bounded lookahead and no token rewind.
 
 ```ebnf
-program          = { import_declaration | struct_declaration | function } ;
-import_declaration = "import", STRING_LITERAL, ";" ;
-struct_declaration = "struct", IDENT, "{", [ struct_fields ], "}" ;
+program          = { import_declaration | module_declaration
+                   | struct_declaration | function } ;
+import_declaration = "import", STRING_LITERAL, [ "as", IDENT ], ";" ;
+module_declaration = "mod", IDENT, ";" ;
+struct_declaration = [ "pub" ], "struct", IDENT, "{", [ struct_fields ], "}" ;
 struct_fields    = struct_field, { ",", struct_field }, [ "," ] ;
 struct_field     = IDENT, ":", type ;
-function         = "fn", IDENT, "(", [ parameters ], ")", "->", type, block ;
+function          = [ "pub" ], "fn", IDENT, "(", [ parameters ], ")", "->", type, block ;
 parameters       = parameter, { ",", parameter } ;
 parameter        = IDENT, ":", type ;
-type             = "int" | "bool" | "string" | IDENT
+type             = "int" | "bool" | "string" | qualified_name
                  | "[", type, ";", INT_LITERAL, "]"
                  | "vec", "<", type, ">" ;
 
@@ -151,25 +191,26 @@ atom             = INT_LITERAL
                  | STRING_LITERAL
                  | "true"
                  | "false"
-                 | IDENT, [ "(", [ arguments ], ")" ]
-                 | IDENT, "{", [ struct_initializers ], "}"
+                 | qualified_name, [ "(", [ arguments ], ")" ]
+                 | qualified_name, "{", [ struct_initializers ], "}"
                  | "[", [ array_elements ], "]"
                  | "(", expression, ")" ;
 struct_initializers = struct_initializer, { ",", struct_initializer }, [ "," ] ;
 struct_initializer  = IDENT, ":", expression ;
 array_elements   = expression, { ",", expression }, [ "," ] ;
 arguments        = expression, { ",", expression } ;
+qualified_name   = IDENT, { "::", IDENT } ;
 ```
 
 ## Keywords and operators
 
-Keywords: `fn`, `struct`, `import`, `let`, `if`, `else`, `while`, `return`, `print`,
+Keywords: `fn`, `struct`, `import`, `mod`, `pub`, `as`, `let`, `if`, `else`, `while`, `return`, `print`,
 `int`, `bool`, `string`, `true`, `false`.
 
 Operators: `+`, `-`, `*`, `/`, `%`, `!`, `=`, `==`, `!=`, `<`, `<=`, `>`, `>=`,
 `&&`, `||`, `->`.
 
-Punctuation: `(`, `)`, `{`, `}`, `[`, `]`, `,`, `.`, `:`, `;`.
+Punctuation: `(`, `)`, `{`, `}`, `[`, `]`, `,`, `.`, `:`, `::`, `;`.
 
 ## Operator precedence
 

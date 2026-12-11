@@ -1,0 +1,10 @@
+mod helper;
+
+pub fn value() -> int {
+    return 21;
+}
+
+fn main() -> int {
+    print(helper::twice());
+    return 0;
+}

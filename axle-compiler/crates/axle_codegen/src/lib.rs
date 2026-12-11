@@ -33,19 +33,72 @@ struct AggregateEquality {
 }
 
 pub fn emit_qbe(program: &CfgProgram, source: &str) -> Result<String, CodegenError> {
+    emit_qbe_unit(program, source, None, None, true, false)
+}
+
+pub fn emit_qbe_modules(
+    program: &CfgProgram,
+    source: &str,
+    modules: &[axle_types::ModuleInfo],
+) -> Result<Vec<String>, CodegenError> {
+    if modules.is_empty() {
+        return Ok(vec![emit_qbe_unit(
+            program,
+            source,
+            None,
+            Some(0),
+            true,
+            true,
+        )?]);
+    }
+    modules
+        .iter()
+        .enumerate()
+        .map(|(index, module)| {
+            emit_qbe_unit(
+                program,
+                source,
+                Some((module.start, module.end)),
+                Some(index),
+                module.name.is_empty(),
+                true,
+            )
+        })
+        .collect()
+}
+
+fn emit_qbe_unit(
+    program: &CfgProgram,
+    source: &str,
+    span: Option<(usize, usize)>,
+    module_index: Option<usize>,
+    is_root: bool,
+    export_functions: bool,
+) -> Result<String, CodegenError> {
     let mut emitter = ModuleEmitter {
         program,
         source,
+        span,
+        module_index,
+        export_functions,
         data_definitions: Vec::new(),
         next_string_id: 0,
         next_scratch_id: 0,
     };
 
-    let main_function = emitter.find_main()?;
+    let main_function = if is_root { emitter.find_main()? } else { None };
+    let initializers = if is_root {
+        emitter.find_initializers()?
+    } else {
+        Vec::new()
+    };
     let mut functions = Vec::with_capacity(program.functions.len());
     for (index, function) in program.functions.iter().enumerate() {
         if function.id.0 != index {
             return Err(emitter.error(function.name, "function IDs must match their order"));
+        }
+        if !emitter.contains_function(function) {
+            continue;
         }
         functions.push(emitter.emit_function(function)?);
     }
@@ -60,9 +113,27 @@ pub fn emit_qbe(program: &CfgProgram, source: &str) -> Result<String, CodegenErr
         output.push('\n');
     }
     if let Some(function_id) = main_function {
+        output.push_str("export function w $main() {\n@axle_entry\n");
+        for initializer in initializers {
+            writeln!(
+                output,
+                "\t%axle_init_result_{} =l call $axle_fn{}()\n\tjnz %axle_init_result_{}, @axle_init_failure_{}, @axle_init_next_{}\n@axle_init_failure_{}\n\t%axle_init_status_{} =w copy %axle_init_result_{}\n\tret %axle_init_status_{}\n@axle_init_next_{}",
+                initializer.0,
+                initializer.0,
+                initializer.0,
+                initializer.0,
+                initializer.0,
+                initializer.0,
+                initializer.0,
+                initializer.0,
+                initializer.0,
+                initializer.0,
+            )
+            .expect("writing to a String cannot fail");
+        }
         writeln!(
             output,
-            "export function w $main() {{\n@axle_entry\n\t%axle_main_result =l call $axle_fn{}()\n\t%axle_exit_status =w copy %axle_main_result\n\tret %axle_exit_status\n}}",
+            "\t%axle_main_result =l call $axle_fn{}()\n\t%axle_exit_status =w copy %axle_main_result\n\tret %axle_exit_status\n}}",
             function_id.0
         )
         .expect("writing to a String cannot fail");
@@ -73,15 +144,38 @@ pub fn emit_qbe(program: &CfgProgram, source: &str) -> Result<String, CodegenErr
 struct ModuleEmitter<'a> {
     program: &'a CfgProgram,
     source: &'a str,
+    span: Option<(usize, usize)>,
+    module_index: Option<usize>,
+    export_functions: bool,
     data_definitions: Vec<String>,
     next_string_id: usize,
     next_scratch_id: usize,
 }
 
 impl ModuleEmitter<'_> {
+    fn find_initializers(&self) -> Result<Vec<FunctionId>, CodegenError> {
+        let mut initializers = Vec::new();
+        for function in &self.program.functions {
+            if self.source_text(function.name)? != "init" {
+                continue;
+            }
+            if !function.parameters.is_empty() || function.return_type != Type::Int {
+                return Err(self.error(
+                    function.name,
+                    "module initializer must have signature `fn init() -> int`",
+                ));
+            }
+            initializers.push(function.id);
+        }
+        Ok(initializers)
+    }
+
     fn find_main(&self) -> Result<Option<FunctionId>, CodegenError> {
         let mut main = None;
         for function in &self.program.functions {
+            if !self.contains_function(function) {
+                continue;
+            }
             if self.source_text(function.name)? == "main" {
                 if main.is_some() {
                     return Err(self.error(function.name, "duplicate `main` function"));
@@ -98,6 +192,11 @@ impl ModuleEmitter<'_> {
         Ok(main)
     }
 
+    fn contains_function(&self, function: &CfgFunction) -> bool {
+        self.span
+            .is_none_or(|(start, end)| function.name.offset >= start && function.name.offset < end)
+    }
+
     fn emit_function(&mut self, function: &CfgFunction) -> Result<String, CodegenError> {
         self.validate_function(function)?;
         let value_types = collect_value_types(function)?;
@@ -111,7 +210,12 @@ impl ModuleEmitter<'_> {
 
         write!(
             output,
-            "function {} $axle_fn{}(",
+            "{} {} $axle_fn{}(",
+            if self.export_functions {
+                "export function"
+            } else {
+                "function"
+            },
             qbe_type(function.return_type),
             function.id.0
         )
@@ -1227,20 +1331,28 @@ impl ModuleEmitter<'_> {
             .to_vec();
         let id = self.next_string_id;
         self.next_string_id += 1;
-        let bytes_name = format!("$axle_string_bytes_{id}");
-        let header_name = format!("$axle_string_{id}");
+        let scope = self
+            .module_index
+            .map_or_else(String::new, |module| format!("{module}_"));
+        let bytes_name = format!("$axle_string_bytes_{scope}{id}");
+        let header_name = format!("$axle_string_{scope}{id}");
         let bytes = &contents;
         let mut byte_definition = format!("data {bytes_name} = align 1 {{\n");
         if bytes.is_empty() {
             byte_definition.push_str("\tb 0\n");
         } else {
-            for chunk in bytes.chunks(16) {
+            let chunks = bytes.chunks(16);
+            let chunk_count = chunks.len();
+            for (chunk_index, chunk) in chunks.enumerate() {
                 byte_definition.push('\t');
                 for (index, byte) in chunk.iter().enumerate() {
                     if index != 0 {
                         byte_definition.push_str(", ");
                     }
                     write!(byte_definition, "b {byte}").expect("writing to a String cannot fail");
+                }
+                if chunk_index + 1 < chunk_count {
+                    byte_definition.push(',');
                 }
                 byte_definition.push('\n');
             }

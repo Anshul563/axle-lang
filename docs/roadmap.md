@@ -19,13 +19,17 @@ work.
 
 ## Phase 2 — Modularity
 
-- `import` declarations and multi-file compilation are done: paths resolve
-  relative to the importing file, imports are transitive, and each file is
-  included once.
-- Public/private visibility, deterministic module initialization, and `mod`
-  namespaces remain.
-- A package layout so libraries can be compiled without the CLI knowing their
-  internals remains.
+- `mod name;`, aliased `import`, qualified `::` names, and transitive module
+  resolution are implemented. Module cycles are supported and each canonical
+  source file is loaded once.
+- Functions and structs are private by default; `pub` exposes declarations.
+  Public APIs cannot leak private struct types.
+- Optional `fn init() -> int` hooks run dependency-first in stable import order.
+- Packages use `axle.toml`, `src/main.axl`, and `src/lib.axl`. Local path
+  dependencies resolve by package name.
+- Native builds emit a QBE unit and assembly file per source module, then link
+  them. Registry dependencies, version constraints, and incremental artifact
+  caching remain future package-manager work.
 
 ## Phase 3 — Runtime and memory
 
@@ -71,10 +75,11 @@ pipeline stays sound:
   `substring` copies. The builtin `len` also works on fixed-size arrays and
   growable vectors. Indexes are bounds-checked at runtime.
 
-## Current constraints (Phase 2, imports)
+## Current constraints (Phase 2, packages)
 
-- Import paths are string literals resolved relative to the importing file.
-- Every imported file is compiled into the same program; there are no
-  namespaces, visibility modifiers, or separately compiled artifacts yet.
-- A file imported through multiple paths is included once, and import cycles
-  are tolerated rather than diagnosed.
+- Package dependencies are local filesystem paths only; there is no registry,
+  lockfile, semantic versioning, or package download command.
+- Separate compilation currently creates per-module QBE and assembly units for
+  each build. It does not cache or reuse compiled artifacts across builds.
+- Package entry points are conventional: `src/main.axl` for executables and
+  `src/lib.axl` for libraries.

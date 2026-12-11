@@ -5,6 +5,14 @@ use axle_parser::{
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ModuleInfo {
+    pub name: String,
+    pub start: usize,
+    pub end: usize,
+    pub imports: HashMap<String, String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct StructId(pub usize);
 
@@ -124,7 +132,15 @@ struct FunctionSignature {
 }
 
 pub fn check(program: &Program, source: &str) -> Result<TypeInfo, Vec<TypeError>> {
-    let mut checker = Checker::new(source);
+    check_with_modules(program, source, &[])
+}
+
+pub fn check_with_modules(
+    program: &Program,
+    source: &str,
+    modules: &[ModuleInfo],
+) -> Result<TypeInfo, Vec<TypeError>> {
+    let mut checker = Checker::new(source, modules);
     checker.collect_struct_definitions(program);
     checker.collect_function_signatures(program);
 
@@ -141,8 +157,11 @@ pub fn check(program: &Program, source: &str) -> Result<TypeInfo, Vec<TypeError>
 
 struct Checker<'a> {
     source: &'a str,
+    modules: &'a [ModuleInfo],
     functions: HashMap<String, FunctionSignature>,
+    function_visibility: HashMap<FunctionId, (String, bool)>,
     structs: HashMap<String, StructId>,
+    struct_visibility: HashMap<StructId, (String, bool)>,
     scopes: Vec<HashMap<String, LocalSymbol>>,
     return_type: Option<Type>,
     next_local_id: usize,
@@ -157,11 +176,14 @@ struct LocalSymbol {
 }
 
 impl<'a> Checker<'a> {
-    fn new(source: &'a str) -> Self {
+    fn new(source: &'a str, modules: &'a [ModuleInfo]) -> Self {
         Self {
             source,
+            modules,
             functions: HashMap::new(),
+            function_visibility: HashMap::new(),
             structs: HashMap::new(),
+            struct_visibility: HashMap::new(),
             scopes: Vec::new(),
             return_type: None,
             next_local_id: 0,
@@ -173,8 +195,11 @@ impl<'a> Checker<'a> {
     fn collect_struct_definitions(&mut self, program: &Program) {
         for (index, declaration) in program.structs.iter().enumerate() {
             let id = StructId(index);
-            let name = self.text(declaration.name).to_owned();
+            let module = self.module_at(declaration.name);
+            let name = self.qualified_name(&module, self.text(declaration.name));
             self.structs.entry(name).or_insert(id);
+            self.struct_visibility
+                .insert(id, (module, declaration.is_public));
             self.type_info
                 .symbols
                 .insert(declaration.name, SymbolId::Struct(id));
@@ -182,7 +207,9 @@ impl<'a> Checker<'a> {
 
         for (index, declaration) in program.structs.iter().enumerate() {
             let id = StructId(index);
-            if self.structs.get(self.text(declaration.name)).copied() != Some(id) {
+            let module = self.module_at(declaration.name);
+            let qualified_name = self.qualified_name(&module, self.text(declaration.name));
+            if self.structs.get(&qualified_name).copied() != Some(id) {
                 self.error(
                     declaration.name,
                     format!("duplicate struct `{}`", self.text(declaration.name)),
@@ -197,6 +224,12 @@ impl<'a> Checker<'a> {
                     self.error(field.name, format!("duplicate field `{field_name}`"));
                 }
                 let ty = self.resolve_type_ref(&field.ty).unwrap_or(Type::Int);
+                if declaration.is_public && !self.type_is_public(ty) {
+                    self.error(
+                        field.ty.span,
+                        "public struct field cannot expose a private type".to_owned(),
+                    );
+                }
                 fields.push(StructFieldDefinition {
                     name: field.name,
                     ty,
@@ -212,7 +245,8 @@ impl<'a> Checker<'a> {
 
     fn collect_function_signatures(&mut self, program: &Program) {
         for (index, function) in program.functions.iter().enumerate() {
-            let name = self.text(function.name).to_owned();
+            let module = self.module_at(function.name);
+            let name = self.qualified_name(&module, self.text(function.name));
             let parameters: Vec<Type> = function
                 .parameters
                 .iter()
@@ -221,17 +255,50 @@ impl<'a> Checker<'a> {
             let return_type = self
                 .resolve_type_ref(&function.return_type)
                 .unwrap_or(Type::Int);
+            if self.text(function.name) == "init"
+                && (!parameters.is_empty() || return_type != Type::Int)
+            {
+                self.error(
+                    function.name,
+                    "module initializer must have signature `fn init() -> int`".to_owned(),
+                );
+            }
+            if function.is_public {
+                for parameter in &function.parameters {
+                    let ty = self
+                        .type_info
+                        .type_refs
+                        .get(&parameter.ty.span)
+                        .copied()
+                        .unwrap_or(Type::Int);
+                    if !self.type_is_public(ty) {
+                        self.error(
+                            parameter.ty.span,
+                            "public function parameter cannot expose a private type".to_owned(),
+                        );
+                    }
+                }
+                if !self.type_is_public(return_type) {
+                    self.error(
+                        function.return_type.span,
+                        "public function return type cannot expose a private type".to_owned(),
+                    );
+                }
+            }
             let signature = FunctionSignature {
                 id: FunctionId(index),
                 parameters,
                 return_type,
             };
+            let id = FunctionId(index);
+            self.function_visibility
+                .insert(id, (module, function.is_public));
             let inserted = match self.functions.entry(name.clone()) {
                 std::collections::hash_map::Entry::Vacant(entry) => {
                     entry.insert(signature);
                     self.type_info
                         .symbols
-                        .insert(function.name, SymbolId::Function(FunctionId(index)));
+                        .insert(function.name, SymbolId::Function(id));
                     true
                 }
                 std::collections::hash_map::Entry::Occupied(_) => false,
@@ -249,8 +316,13 @@ impl<'a> Checker<'a> {
             TypeKind::String => Some(Type::String),
             TypeKind::Named(name) => {
                 let text = self.text(*name).to_owned();
-                match self.structs.get(&text).copied() {
-                    Some(id) => Some(Type::Struct(id)),
+                let (qualified, external) = self.resolve_qualified(*name);
+                match self.structs.get(&qualified).copied() {
+                    Some(id) if !external || self.is_struct_public(id) => Some(Type::Struct(id)),
+                    Some(_) => {
+                        self.error(*name, format!("type `{text}` is private"));
+                        None
+                    }
                     None => {
                         self.error(*name, format!("unknown type `{text}`"));
                         None
@@ -691,13 +763,18 @@ impl<'a> Checker<'a> {
         initializers: &[axle_parser::FieldInitializer],
     ) -> Option<Type> {
         let struct_name = self.text(name).to_owned();
-        let Some(id) = self.structs.get(&struct_name).copied() else {
+        let (qualified_name, external) = self.resolve_qualified(name);
+        let Some(id) = self.structs.get(&qualified_name).copied() else {
             for initializer in initializers {
                 self.check_expression(&initializer.value);
             }
             self.error(name, format!("unknown struct `{struct_name}`"));
             return None;
         };
+        if external && !self.is_struct_public(id) {
+            self.error(name, format!("struct `{struct_name}` is private"));
+            return None;
+        }
         self.type_info.symbols.insert(name, SymbolId::Struct(id));
         let fields = self.struct_fields(id);
         let mut provided = vec![false; fields.len()];
@@ -800,28 +877,45 @@ impl<'a> Checker<'a> {
 
     fn check_call(&mut self, name: Span, arguments: &[Expr]) -> Option<Type> {
         let function_name = self.text(name).to_owned();
-        if function_name == "len" && !self.functions.contains_key(&function_name) {
+        let (qualified_name, external) = self.resolve_qualified(name);
+        let module = self.module_at(name);
+        let local_name = self.qualified_name(&module, &function_name);
+        if function_name == "init" {
+            for argument in arguments {
+                self.check_expression(argument);
+            }
+            self.error(
+                name,
+                "`init` is called automatically and cannot be called directly".to_owned(),
+            );
+            return None;
+        }
+        if !external && function_name == "len" && !self.functions.contains_key(&local_name) {
             return self.check_length_builtin(name, arguments);
         }
-        if function_name == "substring" && !self.functions.contains_key(&function_name) {
+        if !external && function_name == "substring" && !self.functions.contains_key(&local_name) {
             return self.check_substring_builtin(name, arguments);
         }
-        if function_name == "vec" && !self.functions.contains_key(&function_name) {
+        if !external && function_name == "vec" && !self.functions.contains_key(&local_name) {
             return self.check_vector_builtin(name, arguments);
         }
-        if function_name == "push" && !self.functions.contains_key(&function_name) {
+        if !external && function_name == "push" && !self.functions.contains_key(&local_name) {
             return self.check_push_builtin(name, arguments);
         }
-        if function_name == "pop" && !self.functions.contains_key(&function_name) {
+        if !external && function_name == "pop" && !self.functions.contains_key(&local_name) {
             return self.check_pop_builtin(name, arguments);
         }
-        let Some(signature) = self.functions.get(&function_name).cloned() else {
+        let Some(signature) = self.functions.get(&qualified_name).cloned() else {
             for argument in arguments {
                 self.check_expression(argument);
             }
             self.error(name, format!("unknown function `{function_name}`"));
             return None;
         };
+        if external && !self.is_function_public(signature.id) {
+            self.error(name, format!("function `{function_name}` is private"));
+            return None;
+        }
         self.type_info
             .symbols
             .insert(name, SymbolId::Function(signature.id));
@@ -1190,6 +1284,76 @@ impl<'a> Checker<'a> {
             .unwrap_or("")
     }
 
+    fn module_at(&self, span: Span) -> String {
+        self.modules
+            .iter()
+            .find(|module| span.offset >= module.start && span.offset < module.end)
+            .map_or_else(String::new, |module| module.name.clone())
+    }
+
+    fn qualified_name(&self, module: &str, name: &str) -> String {
+        if module.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{module}::{name}")
+        }
+    }
+
+    fn resolve_qualified(&self, span: Span) -> (String, bool) {
+        let text = self.text(span);
+        let parts: Vec<_> = text.split("::").collect();
+        let module = self.module_at(span);
+        let Some(last) = parts.last().copied() else {
+            return (String::new(), false);
+        };
+        if parts.len() == 1 {
+            return (self.qualified_name(&module, last), false);
+        }
+
+        let mut target = module;
+        for namespace in &parts[..parts.len() - 1] {
+            let imported = self
+                .modules
+                .iter()
+                .find(|candidate| candidate.name == target)
+                .and_then(|candidate| candidate.imports.get(*namespace));
+            let Some(imported) = imported else {
+                return (format!("<unknown>::{text}"), true);
+            };
+            target = imported.clone();
+        }
+        (self.qualified_name(&target, last), true)
+    }
+
+    fn is_function_public(&self, id: FunctionId) -> bool {
+        self.function_visibility
+            .get(&id)
+            .is_some_and(|(_, is_public)| *is_public)
+    }
+
+    fn is_struct_public(&self, id: StructId) -> bool {
+        self.struct_visibility
+            .get(&id)
+            .is_some_and(|(_, is_public)| *is_public)
+    }
+
+    fn type_is_public(&self, ty: Type) -> bool {
+        match ty {
+            Type::Struct(id) => self.is_struct_public(id),
+            Type::Array(id) => self
+                .type_info
+                .arrays
+                .get(id.0)
+                .is_some_and(|array| self.type_is_public(array.element)),
+            Type::Vector(id) => self
+                .type_info
+                .vectors
+                .get(id.0)
+                .is_some_and(|vector| self.type_is_public(vector.element)),
+            Type::Int | Type::Bool | Type::String => true,
+        }
+    }
+
     fn integer_expression_is_zero(&self, expression: &Expr) -> bool {
         match &expression.kind {
             ExprKind::IntegerLiteral { literal } => {
@@ -1260,8 +1424,9 @@ fn operator_text(operator: BinaryOperator) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{check, TypeError};
+    use super::{check, check_with_modules, ModuleInfo, TypeError};
     use axle_parser::parse;
+    use std::collections::HashMap;
 
     fn check_source(source: &str) -> Result<(), Vec<TypeError>> {
         let program = parse(source).expect("test source should parse");
@@ -1277,6 +1442,90 @@ mod tests {
         ] {
             check_source(source).expect("example should type-check");
         }
+    }
+
+    #[test]
+    fn resolves_imported_namespaces_and_enforces_public_visibility() {
+        let library = "pub struct Point { x: int }\n\
+                           fn hidden() -> int { return 1; }\n\
+                           pub fn make() -> Point { return Point { x: 7 }; }\n";
+        let root = "fn main() -> int {\n\
+                        let point: geometry::Point = geometry::make();\n\
+                        return point.x;\n\
+                        }\n";
+        let source = format!("{library}{root}");
+        let program = parse(&source).expect("module source should parse");
+        let mut root_imports = HashMap::new();
+        root_imports.insert("geometry".to_owned(), "geometry".to_owned());
+        let modules = [
+            ModuleInfo {
+                name: "geometry".to_owned(),
+                start: 0,
+                end: library.len(),
+                imports: HashMap::new(),
+            },
+            ModuleInfo {
+                name: String::new(),
+                start: library.len(),
+                end: source.len(),
+                imports: root_imports,
+            },
+        ];
+
+        check_with_modules(&program, &source, &modules)
+            .expect("public functions and types should cross module boundaries");
+
+        let private_source =
+            format!("{library}fn main() -> int {{ return geometry::hidden(); }}\n");
+        let private_program = parse(&private_source).expect("private access source should parse");
+        let private_modules = [
+            ModuleInfo {
+                name: "geometry".to_owned(),
+                start: 0,
+                end: library.len(),
+                imports: HashMap::new(),
+            },
+            ModuleInfo {
+                name: String::new(),
+                start: library.len(),
+                end: private_source.len(),
+                imports: [("geometry".to_owned(), "geometry".to_owned())]
+                    .into_iter()
+                    .collect(),
+            },
+        ];
+        let errors = check_with_modules(&private_program, &private_source, &private_modules)
+            .expect_err("private functions must not be visible to importing modules");
+        assert!(errors
+            .iter()
+            .any(|error| error.message.contains("is private")));
+
+        let leaked_type = "struct Secret { value: int }\n\
+                           pub fn leak() -> Secret { return Secret { value: 1 }; }\n";
+        let leaked_program = parse(leaked_type).expect("private type source should parse");
+        let errors = check(&leaked_program, leaked_type)
+            .expect_err("public signatures must not expose private structs");
+        assert!(errors
+            .iter()
+            .any(|error| error.message.contains("private type")));
+    }
+
+    #[test]
+    fn validates_module_initializer_signature() {
+        let errors = check_source("fn init(value: int) -> int { return value; }")
+            .expect_err("module initializers require no parameters");
+        assert!(errors
+            .iter()
+            .any(|error| error.message.contains("module initializer")));
+
+        let errors = check_source(
+            "fn init() -> int { return 0; }\n\
+             fn main() -> int { return init(); }",
+        )
+        .expect_err("module initializers cannot be called from source");
+        assert!(errors
+            .iter()
+            .any(|error| error.message.contains("called automatically")));
     }
 
     #[test]

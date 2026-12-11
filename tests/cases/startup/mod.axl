@@ -1,0 +1,4 @@
+fn init() -> int {
+    print("dependency init");
+    return 0;
+}

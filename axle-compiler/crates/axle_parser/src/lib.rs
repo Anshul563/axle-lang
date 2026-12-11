@@ -32,12 +32,15 @@ pub struct Program {
 pub struct ImportDecl {
     /// The quoted path literal, including its double quotes.
     pub path: Span,
+    pub alias: Option<Span>,
+    pub is_module: bool,
     pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StructDecl {
     pub name: Span,
+    pub is_public: bool,
     pub fields: Vec<StructField>,
     pub span: Span,
 }
@@ -52,6 +55,7 @@ pub struct StructField {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Function {
     pub name: Span,
+    pub is_public: bool,
     pub parameters: Vec<Parameter>,
     pub return_type: TypeRef,
     pub body: Block,
@@ -291,8 +295,18 @@ impl<'a> Parser<'a> {
         while !self.is_at_end() {
             match self.current_token().kind {
                 TokenKind::Import => imports.push(self.parse_import()?),
-                TokenKind::Struct => structs.push(self.parse_struct()?),
-                _ => functions.push(self.parse_function()?),
+                TokenKind::Mod => imports.push(self.parse_module()?),
+                TokenKind::Struct => structs.push(self.parse_struct(false)?),
+                TokenKind::Fn => functions.push(self.parse_function(false)?),
+                TokenKind::Pub => {
+                    self.advance();
+                    match self.current_token().kind {
+                        TokenKind::Struct => structs.push(self.parse_struct(true)?),
+                        TokenKind::Fn => functions.push(self.parse_function(true)?),
+                        _ => return Err(self.unexpected("`fn` or `struct` after `pub`")),
+                    }
+                }
+                _ => return Err(self.unexpected("top-level declaration")),
             }
         }
 
@@ -327,14 +341,36 @@ impl<'a> Parser<'a> {
     fn parse_import(&mut self) -> Result<ImportDecl, ParseError> {
         let start = self.expect(TokenKind::Import, "`import`")?;
         let path = self.expect(TokenKind::StringLiteral, "import path string")?;
+        let alias = if self.take_if(TokenKind::As) {
+            Some(token_span(
+                &self.expect(TokenKind::Identifier, "module alias")?,
+            ))
+        } else {
+            None
+        };
         let end = self.expect(TokenKind::Semicolon, "`;`")?;
         Ok(ImportDecl {
             path: token_span(&path),
+            alias,
+            is_module: false,
             span: Span::cover(token_span(&start), token_span(&end)),
         })
     }
 
-    fn parse_struct(&mut self) -> Result<StructDecl, ParseError> {
+    fn parse_module(&mut self) -> Result<ImportDecl, ParseError> {
+        let start = self.expect(TokenKind::Mod, "`mod`")?;
+        let name = self.expect(TokenKind::Identifier, "module name")?;
+        let end = self.expect(TokenKind::Semicolon, "`;`")?;
+        let name = token_span(&name);
+        Ok(ImportDecl {
+            path: name,
+            alias: Some(name),
+            is_module: true,
+            span: Span::cover(token_span(&start), token_span(&end)),
+        })
+    }
+
+    fn parse_struct(&mut self, is_public: bool) -> Result<StructDecl, ParseError> {
         let start = self.expect(TokenKind::Struct, "`struct`")?;
         let name = self.expect(TokenKind::Identifier, "struct name")?;
         self.expect(TokenKind::LeftBrace, "`{`")?;
@@ -357,12 +393,13 @@ impl<'a> Parser<'a> {
         let end = self.expect(TokenKind::RightBrace, "`}`")?;
         Ok(StructDecl {
             name: token_span(&name),
+            is_public,
             fields,
             span: Span::cover(token_span(&start), token_span(&end)),
         })
     }
 
-    fn parse_function(&mut self) -> Result<Function, ParseError> {
+    fn parse_function(&mut self, is_public: bool) -> Result<Function, ParseError> {
         let start = self.expect(TokenKind::Fn, "`fn`")?;
         let name = self.expect(TokenKind::Identifier, "function name")?;
         self.expect(TokenKind::LeftParen, "`(`")?;
@@ -383,6 +420,7 @@ impl<'a> Parser<'a> {
 
         Ok(Function {
             name: token_span(&name),
+            is_public,
             parameters,
             return_type,
             span: Span::cover(token_span(&start), body.span),
@@ -448,7 +486,13 @@ impl<'a> Parser<'a> {
             TokenKind::Int => TypeKind::Int,
             TokenKind::Bool => TypeKind::Bool,
             TokenKind::String => TypeKind::String,
-            TokenKind::Identifier => TypeKind::Named(token_span(&token)),
+            TokenKind::Identifier => {
+                let name = self.parse_qualified_name()?;
+                return Ok(TypeRef {
+                    kind: TypeKind::Named(name),
+                    span: name,
+                });
+            }
             _ => {
                 return Err(self.unexpected(
                     "type (`int`, `bool`, `string`, `[element; length]`, or a struct name)",
@@ -838,8 +882,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_identifier_expression(&mut self) -> Result<Expr, ParseError> {
-        let name = self.advance();
-        let name_span = token_span(&name);
+        let name_span = self.parse_qualified_name()?;
 
         if self.take_if(TokenKind::LeftBrace) {
             let mut fields = Vec::new();
@@ -891,6 +934,16 @@ impl<'a> Parser<'a> {
             },
             span: Span::cover(name_span, token_span(&end)),
         })
+    }
+
+    fn parse_qualified_name(&mut self) -> Result<Span, ParseError> {
+        let first = self.expect(TokenKind::Identifier, "identifier")?;
+        let mut span = token_span(&first);
+        while self.take_if(TokenKind::DoubleColon) {
+            let next = self.expect(TokenKind::Identifier, "identifier after `::`")?;
+            span = Span::cover(span, token_span(&next));
+        }
+        Ok(span)
     }
 
     fn expect(&mut self, kind: TokenKind, expected: &'static str) -> Result<Token, ParseError> {
@@ -1175,8 +1228,7 @@ mod tests {
 
     #[test]
     fn parses_imports_before_declarations() {
-        let source =
-            "import \"lib/math.axl\";\nimport \"lib/text.axl\";\nfn main() -> int { return 0; }";
+        let source = "import \"lib/math.axl\" as math;\nmod text;\nfn main() -> int { return 0; }";
         let program = parse(source).unwrap();
         assert_eq!(program.imports.len(), 2);
         assert_eq!(
@@ -1184,6 +1236,13 @@ mod tests {
                 ..program.imports[0].path.offset + program.imports[0].path.length],
             "\"lib/math.axl\""
         );
+        assert_eq!(
+            &source[program.imports[0].alias.unwrap().offset
+                ..program.imports[0].alias.unwrap().offset
+                    + program.imports[0].alias.unwrap().length],
+            "math"
+        );
+        assert!(program.imports[1].is_module);
         assert_eq!(program.functions.len(), 1);
     }
 

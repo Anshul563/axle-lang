@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -45,13 +44,13 @@ fn print_usage() {
          \n\
          Commands:\n\
          \x20 --version                 Print the compiler version\n\
-         \x20 parse <file.axl>          Parse and report the function count\n\
-         \x20 check <file.axl>          Type-check a program\n\
-         \x20 ir <file.axl>             Print the typed IR\n\
-         \x20 cfg <file.axl>            Print the unoptimized CFG\n\
-         \x20 opt <file.axl>            Print the optimized CFG\n\
-         \x20 qbe <file.axl>            Emit optimized QBE IL\n\
-         \x20 build <file.axl> [-o p]   Compile and link a native executable\n\
+         \x20 parse <path>              Parse a file or package directory\n\
+         \x20 check <path>              Type-check a file or package\n\
+         \x20 ir <path>                 Print the typed IR\n\
+         \x20 cfg <path>                Print the unoptimized CFG\n\
+         \x20 opt <path>                Print the optimized CFG\n\
+         \x20 qbe <path>                Emit optimized QBE IL\n\
+         \x20 build <path> [-o p]       Compile and link a native executable\n\
          \x20 test [dir]                Compile and run .axl test cases"
     );
 }
@@ -155,9 +154,11 @@ fn qbe_file(path: &str) -> ExitCode {
         }
     };
 
-    match axle_codegen::emit_qbe(&optimized, &unit.code) {
-        Ok(qbe) => {
-            print!("{qbe}");
+    match axle_codegen::emit_qbe_modules(&optimized, &unit.code, &unit.modules) {
+        Ok(modules) => {
+            for module in modules {
+                print!("{module}");
+            }
             ExitCode::SUCCESS
         }
         Err(error) => {
@@ -175,11 +176,17 @@ fn build_file(path: &str, output: Option<&str>) -> ExitCode {
         Ok(loaded) => loaded,
         Err(status) => return status,
     };
+    let root = unit.modules.iter().find(|module| module.name.is_empty());
     let has_main = cfg.functions.iter().any(|function| {
+        let is_root_function = root.is_some_and(|module| {
+            function.name.offset >= module.start && function.name.offset < module.end
+        });
         let end = function.name.offset + function.name.length;
-        unit.code
-            .get(function.name.offset..end)
-            .is_some_and(|name| name == "main")
+        is_root_function
+            && unit
+                .code
+                .get(function.name.offset..end)
+                .is_some_and(|name| name == "main")
     });
     if !has_main {
         eprintln!("axle: build failed: source must define `fn main() -> int`");
@@ -197,7 +204,7 @@ fn build_file(path: &str, output: Option<&str>) -> ExitCode {
         }
     };
 
-    let qbe_il = match axle_codegen::emit_qbe(&optimized, &unit.code) {
+    let qbe_modules = match axle_codegen::emit_qbe_modules(&optimized, &unit.code, &unit.modules) {
         Ok(qbe) => qbe,
         Err(error) => {
             eprintln!(
@@ -209,7 +216,7 @@ fn build_file(path: &str, output: Option<&str>) -> ExitCode {
     };
 
     let output_path = output.map_or_else(|| default_output_path(path), PathBuf::from);
-    match link_native_binary(&qbe_il, &output_path) {
+    match link_native_modules(&qbe_modules, &output_path) {
         Ok(()) => {
             println!("Built {}", output_path.display());
             ExitCode::SUCCESS
@@ -223,6 +230,19 @@ fn build_file(path: &str, output: Option<&str>) -> ExitCode {
 
 fn default_output_path(source_path: &str) -> PathBuf {
     let path = Path::new(source_path);
+    let package_root = if path.is_dir() {
+        Some(path)
+    } else if path.file_name().is_some_and(|name| name == "axle.toml") {
+        path.parent()
+    } else {
+        None
+    };
+    if let Some(root) = package_root {
+        let package_name = root
+            .file_name()
+            .unwrap_or_else(|| std::ffi::OsStr::new("axle"));
+        return root.join("target").join(package_name);
+    }
     let directory = path.parent().unwrap_or_else(|| Path::new(""));
     let stem = path
         .file_stem()
@@ -230,15 +250,13 @@ fn default_output_path(source_path: &str) -> PathBuf {
     directory.join(stem)
 }
 
-fn link_native_binary(qbe_il: &str, output_path: &Path) -> Result<(), String> {
+fn link_native_modules(qbe_modules: &[String], output_path: &Path) -> Result<(), String> {
     let qbe = env::var("AXLE_QBE").unwrap_or_else(|_| "qbe".to_owned());
     let compiler = env::var("AXLE_CC")
         .or_else(|_| env::var("CC"))
         .unwrap_or_else(|_| "cc".to_owned());
 
     let directory = build_temp_directory()?;
-    let il_path = directory.join("program.ssa");
-    let assembly_path = directory.join("program.s");
     let runtime_path = directory.join("axle_runtime.c");
 
     let result = (|| {
@@ -252,33 +270,44 @@ fn link_native_binary(qbe_il: &str, output_path: &Path) -> Result<(), String> {
                 })?;
             }
         }
-        fs::write(&il_path, qbe_il)
-            .map_err(|error| format!("could not write temporary QBE IL: {error}"))?;
         fs::write(&runtime_path, AXLE_RUNTIME_C)
             .map_err(|error| format!("could not write temporary runtime source: {error}"))?;
 
-        run_tool(
-            &qbe,
-            &[
-                "-t".to_owned(),
-                "amd64_sysv".to_owned(),
-                "-o".to_owned(),
-                assembly_path.display().to_string(),
-                il_path.display().to_string(),
-            ],
-        )
-        .map_err(|error| format!("{error}\ninstall QBE or set AXLE_QBE"))?;
-
-        run_tool(
-            &compiler,
-            &[
-                assembly_path.display().to_string(),
-                runtime_path.display().to_string(),
-                "-o".to_owned(),
-                output_path.display().to_string(),
-            ],
-        )
-        .map_err(|error| format!("{error}\ninstall a C compiler or set CC"))?;
+        let mut compiler_arguments = Vec::new();
+        let mut assembly_count = 0;
+        for (index, module) in qbe_modules.iter().enumerate() {
+            let contains_code = module.contains("function ") || module.contains("data ");
+            if !contains_code {
+                continue;
+            }
+            let il_path = directory.join(format!("module_{index}.ssa"));
+            let assembly_path = directory.join(format!("module_{index}.s"));
+            fs::write(&il_path, module)
+                .map_err(|error| format!("could not write temporary QBE IL: {error}"))?;
+            run_tool(
+                &qbe,
+                &[
+                    "-t".to_owned(),
+                    "amd64_sysv".to_owned(),
+                    "-o".to_owned(),
+                    assembly_path.display().to_string(),
+                    il_path.display().to_string(),
+                ],
+            )
+            .map_err(|error| format!("{error}\ninstall QBE or set AXLE_QBE"))?;
+            compiler_arguments.push(assembly_path.display().to_string());
+            assembly_count += 1;
+        }
+        if assembly_count == 0 {
+            return Err("no QBE module contained code".to_owned());
+        }
+        compiler_arguments.extend([
+            runtime_path.display().to_string(),
+            "-o".to_owned(),
+            output_path.display().to_string(),
+        ]);
+        run_tool(&compiler, &compiler_arguments)
+            .map_err(|error| format!("{error}\ninstall a C compiler or set CC"))?;
 
         Ok(())
     })();
@@ -322,7 +351,7 @@ fn load_checked(
 ) -> Result<(SourceUnit, axle_parser::Program, axle_types::TypeInfo), ExitCode> {
     let (unit, program) = load_program(path)?;
 
-    match axle_types::check(&program, &unit.code) {
+    match axle_types::check_with_modules(&program, &unit.code, &unit.modules) {
         Ok(type_info) => Ok((unit, program, type_info)),
         Err(errors) => {
             for error in errors {
@@ -374,6 +403,7 @@ fn report_located(unit: &SourceUnit, offset: usize, context: &str, message: &str
 struct SourceUnit {
     code: String,
     segments: Vec<SourceSegment>,
+    modules: Vec<axle_types::ModuleInfo>,
 }
 
 struct SourceSegment {
@@ -387,6 +417,7 @@ struct SourceFile {
     path: PathBuf,
     text: String,
     imports: Vec<axle_parser::Span>,
+    module: axle_types::ModuleInfo,
 }
 
 impl SourceUnit {
@@ -411,12 +442,14 @@ impl SourceUnit {
 }
 
 fn build_source_unit(path: &Path) -> Result<SourceUnit, String> {
-    let mut visited = HashSet::new();
+    let path = source_entry(path)?;
+    let mut visited = std::collections::HashMap::new();
     let mut files = Vec::new();
-    collect_source_files(path, &mut visited, &mut files)?;
+    collect_source_files(&path, String::new(), &mut visited, &mut files)?;
 
     let mut code = String::new();
     let mut segments = Vec::new();
+    let mut modules = Vec::new();
     for file in files {
         let mut bytes = file.text.as_bytes().to_vec();
         for span in &file.imports {
@@ -440,21 +473,173 @@ fn build_source_unit(path: &Path) -> Result<SourceUnit, String> {
             path: file.path,
             text: file.text,
         });
+        modules.push(axle_types::ModuleInfo {
+            start,
+            end,
+            ..file.module
+        });
     }
 
-    Ok(SourceUnit { code, segments })
+    Ok(SourceUnit {
+        code,
+        segments,
+        modules,
+    })
+}
+
+#[derive(Default)]
+struct PackageManifest {
+    dependencies: std::collections::HashMap<String, PathBuf>,
+}
+
+fn source_entry(path: &Path) -> Result<PathBuf, String> {
+    let root = if path.is_dir() {
+        Some(path)
+    } else if path.file_name().is_some_and(|name| name == "axle.toml") {
+        path.parent()
+    } else {
+        None
+    };
+    let Some(root) = root else {
+        return Ok(path.to_path_buf());
+    };
+    if !root.join("axle.toml").is_file() {
+        return Err(format!("package '{}' is missing axle.toml", root.display()));
+    }
+    let main = root.join("src/main.axl");
+    let library = root.join("src/lib.axl");
+    if main.is_file() {
+        Ok(main)
+    } else if library.is_file() {
+        Ok(library)
+    } else {
+        Err(format!(
+            "package '{}' must contain src/main.axl or src/lib.axl",
+            root.display()
+        ))
+    }
+}
+
+fn package_manifest_for(source: &Path) -> Result<Option<PackageManifest>, String> {
+    let mut directory = source.parent();
+    while let Some(candidate) = directory {
+        let manifest_path = candidate.join("axle.toml");
+        if manifest_path.is_file() {
+            let contents = fs::read_to_string(&manifest_path).map_err(|error| {
+                format!("could not read '{}': {error}", manifest_path.display())
+            })?;
+            return parse_package_manifest(&manifest_path, &contents).map(Some);
+        }
+        directory = candidate.parent();
+    }
+    Ok(None)
+}
+
+fn parse_package_manifest(path: &Path, contents: &str) -> Result<PackageManifest, String> {
+    let root = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut manifest = PackageManifest {
+        dependencies: std::collections::HashMap::new(),
+    };
+    let mut section = "";
+    let mut has_package = false;
+    let mut has_name = false;
+    let mut has_version = false;
+    for (line_index, raw_line) in contents.lines().enumerate() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            section = &line[1..line.len() - 1];
+            if section != "package" && section != "dependencies" {
+                return Err(format!(
+                    "{}:{}: unsupported manifest section `{section}`",
+                    path.display(),
+                    line_index + 1
+                ));
+            }
+            has_package |= section == "package";
+            continue;
+        }
+        let Some((key, raw_value)) = line.split_once('=') else {
+            return Err(format!(
+                "{}:{}: expected `key = \"value\"`",
+                path.display(),
+                line_index + 1
+            ));
+        };
+        let key = key.trim();
+        let value = raw_value.trim();
+        if key.is_empty() || value.len() < 2 || !value.starts_with('"') || !value.ends_with('"') {
+            return Err(format!(
+                "{}:{}: expected a quoted string value",
+                path.display(),
+                line_index + 1
+            ));
+        }
+        if section == "dependencies" {
+            if !is_identifier(key) {
+                return Err(format!(
+                    "{}:{}: dependency name `{key}` must be an identifier",
+                    path.display(),
+                    line_index + 1
+                ));
+            }
+            let dependency_path = &value[1..value.len() - 1];
+            if dependency_path.is_empty() {
+                return Err(format!(
+                    "{}:{}: dependency path cannot be empty",
+                    path.display(),
+                    line_index + 1
+                ));
+            }
+            let dependency_root = root.join(dependency_path);
+            if manifest
+                .dependencies
+                .insert(key.to_owned(), dependency_root)
+                .is_some()
+            {
+                return Err(format!(
+                    "{}:{}: duplicate dependency `{key}`",
+                    path.display(),
+                    line_index + 1
+                ));
+            }
+        } else if section == "package" {
+            if key == "name" {
+                has_name = !value[1..value.len() - 1].is_empty();
+            } else if key == "version" {
+                has_version = !value[1..value.len() - 1].is_empty();
+            }
+        } else if section != "package" {
+            return Err(format!(
+                "{}:{}: entries must be inside [package] or [dependencies]",
+                path.display(),
+                line_index + 1
+            ));
+        }
+    }
+    if !has_package || !has_name || !has_version {
+        return Err(format!(
+            "{}: [package] must define non-empty `name` and `version` strings",
+            path.display()
+        ));
+    }
+    Ok(manifest)
 }
 
 fn collect_source_files(
     path: &Path,
-    visited: &mut HashSet<PathBuf>,
+    module_name: String,
+    visited: &mut std::collections::HashMap<PathBuf, String>,
     files: &mut Vec<SourceFile>,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let canonical = fs::canonicalize(path)
         .map_err(|error| format!("could not read '{}': {error}", path.display()))?;
-    if !visited.insert(canonical.clone()) {
-        return Ok(());
+    if let Some(previous_module) = visited.get(&canonical) {
+        return Ok(previous_module.clone());
     }
+    visited.insert(canonical.clone(), module_name.clone());
 
     let text = fs::read_to_string(&canonical)
         .map_err(|error| format!("could not read '{}': {error}", canonical.display()))?;
@@ -467,20 +652,27 @@ fn collect_source_files(
         )
     })?;
     let base = canonical.parent().unwrap_or_else(|| Path::new("."));
+    let manifest = package_manifest_for(&canonical)?;
+    let mut module_imports = std::collections::HashMap::new();
 
     for import in &program.imports {
         let literal = &text[import.path.offset..import.path.offset + import.path.length];
-        let relative = literal
-            .strip_prefix('"')
-            .and_then(|literal| literal.strip_suffix('"'))
-            .ok_or_else(|| {
-                format!(
-                    "{}:{}:{}: invalid import path",
-                    canonical.display(),
-                    error_line(&text, import.path.offset),
-                    error_column(&text, import.path.offset)
-                )
-            })?;
+        let relative = if import.is_module {
+            format!("{literal}.axl")
+        } else {
+            literal
+                .strip_prefix('"')
+                .and_then(|literal| literal.strip_suffix('"'))
+                .ok_or_else(|| {
+                    format!(
+                        "{}:{}:{}: invalid import path",
+                        canonical.display(),
+                        error_line(&text, import.path.offset),
+                        error_column(&text, import.path.offset)
+                    )
+                })?
+                .to_owned()
+        };
         if relative.is_empty() {
             return Err(format!(
                 "{}:{}:{}: import path cannot be empty",
@@ -489,15 +681,97 @@ fn collect_source_files(
                 error_column(&text, import.path.offset)
             ));
         }
-        collect_source_files(&base.join(relative), visited, files)?;
+        let alias = import.alias.map_or_else(
+            || module_alias(&relative),
+            |span| text[span.offset..span.offset + span.length].to_owned(),
+        );
+        if !is_identifier(&alias) {
+            return Err(format!(
+                "{}:{}:{}: invalid module alias `{alias}`",
+                canonical.display(),
+                error_line(&text, import.span.offset),
+                error_column(&text, import.span.offset)
+            ));
+        }
+        if module_imports.contains_key(&alias) {
+            return Err(format!(
+                "{}:{}:{}: duplicate module alias `{alias}`",
+                canonical.display(),
+                error_line(&text, import.span.offset),
+                error_column(&text, import.span.offset)
+            ));
+        }
+        let child_module = if module_name.is_empty() {
+            alias.clone()
+        } else {
+            format!("{module_name}::{alias}")
+        };
+        let dependency = manifest
+            .as_ref()
+            .and_then(|manifest| manifest.dependencies.get(&relative));
+        let import_path = if import.is_module {
+            resolve_module_path(base, &relative)?
+        } else if let Some(dependency_root) = dependency {
+            let library = dependency_root.join("src/lib.axl");
+            if !library.is_file() {
+                return Err(format!(
+                    "dependency `{relative}` must contain '{}'",
+                    library.display()
+                ));
+            }
+            library
+        } else {
+            base.join(&relative)
+        };
+        let actual_module = collect_source_files(&import_path, child_module, visited, files)?;
+        module_imports.insert(alias, actual_module);
     }
 
     files.push(SourceFile {
-        path: canonical,
+        path: canonical.clone(),
         text,
         imports: program.imports.iter().map(|import| import.span).collect(),
+        module: axle_types::ModuleInfo {
+            name: module_name.clone(),
+            start: 0,
+            end: 0,
+            imports: module_imports,
+        },
     });
-    Ok(())
+    Ok(module_name)
+}
+
+fn resolve_module_path(base: &Path, relative: &str) -> Result<PathBuf, String> {
+    let flat = base.join(relative);
+    if flat.is_file() {
+        return Ok(flat);
+    }
+    let nested = base.join(module_alias(relative)).join("mod.axl");
+    if nested.is_file() {
+        return Ok(nested);
+    }
+    Err(format!(
+        "module `{}` was not found (looked for '{}' and '{}')",
+        relative.trim_end_matches(".axl"),
+        flat.display(),
+        nested.display()
+    ))
+}
+
+fn module_alias(path: &str) -> String {
+    Path::new(path)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or(path)
+        .to_owned()
+}
+
+fn is_identifier(value: &str) -> bool {
+    let mut characters = value.chars();
+    characters
+        .next()
+        .is_some_and(|first| first == '_' || first.is_ascii_alphabetic())
+        && characters.all(|character| character == '_' || character.is_ascii_alphanumeric())
 }
 
 fn error_line(text: &str, offset: usize) -> usize {
@@ -647,7 +921,8 @@ fn case_name(path: &Path) -> String {
 
 fn run_case(path: &Path, toolchain: &Toolchain) -> Result<bool, String> {
     let unit = build_source_unit(path)?;
-    let qbe = compile_to_qbe(&unit.code).map_err(|error| format!("{}: {error}", path.display()))?;
+    let qbe_modules = compile_source_unit_to_qbe(&unit)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
 
     let Toolchain::Ready { qbe: qbe_bin, cc } = toolchain else {
         return Ok(false);
@@ -672,7 +947,7 @@ fn run_case(path: &Path, toolchain: &Toolchain) -> Result<bool, String> {
     let directory = temp_directory(path)?;
     let result = execute_case(
         &directory,
-        &qbe,
+        &qbe_modules,
         qbe_bin,
         cc,
         expected_stdout.as_deref().unwrap_or(&[]),
@@ -682,6 +957,46 @@ fn run_case(path: &Path, toolchain: &Toolchain) -> Result<bool, String> {
     result.map(|()| true)
 }
 
+fn compile_source_unit_to_qbe(unit: &SourceUnit) -> Result<Vec<String>, String> {
+    let program = axle_parser::parse(&unit.code)
+        .map_err(|error| format!("{}:{}: parse error: {error}", error.line, error.column))?;
+    let type_info =
+        axle_types::check_with_modules(&program, &unit.code, &unit.modules).map_err(|errors| {
+            errors
+                .iter()
+                .map(|error| format!("{}:{}: {}", error.line, error.column, error.message))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })?;
+    let ir = axle_ir::lower(&program, &type_info).map_err(|error| {
+        format!(
+            "IR lowering failed at byte {}: {}",
+            error.span.offset, error.message
+        )
+    })?;
+    let cfg = axle_cfg::lower(&ir).map_err(|error| {
+        format!(
+            "CFG lowering failed at byte {}: {}",
+            error.span.offset, error.message
+        )
+    })?;
+    let optimized = axle_opt::optimize(&cfg, &unit.code)
+        .map_err(|error| {
+            format!(
+                "optimization failed at byte {}: {}",
+                error.span.offset, error.message
+            )
+        })?
+        .program;
+    axle_codegen::emit_qbe_modules(&optimized, &unit.code, &unit.modules).map_err(|error| {
+        format!(
+            "QBE codegen failed at byte {}: {}",
+            error.span.offset, error.message
+        )
+    })
+}
+
+#[cfg(test)]
 fn compile_to_qbe(source: &str) -> Result<String, String> {
     let program = axle_parser::parse(source)
         .map_err(|error| format!("{}:{}: parse error: {error}", error.line, error.column))?;
@@ -720,42 +1035,48 @@ fn compile_to_qbe(source: &str) -> Result<String, String> {
 
 fn execute_case(
     directory: &Path,
-    qbe: &str,
+    qbe_modules: &[String],
     qbe_bin: &str,
     cc: &str,
     expected_stdout: &[u8],
     expected_exit: i32,
 ) -> Result<(), String> {
-    let ssa = directory.join("program.ssa");
-    let asm = directory.join("program.s");
     let runtime = directory.join("axle_runtime.c");
     let executable = directory.join("program");
 
-    fs::write(&ssa, qbe)
-        .map_err(|error| format!("could not write '{}': {error}", ssa.display()))?;
     fs::write(&runtime, AXLE_RUNTIME_C)
         .map_err(|error| format!("could not write '{}': {error}", runtime.display()))?;
 
-    run_tool(
-        qbe_bin,
-        &[
-            "-t".to_owned(),
-            "amd64_sysv".to_owned(),
-            "-o".to_owned(),
-            asm.display().to_string(),
-            ssa.display().to_string(),
-        ],
-    )?;
-
-    run_tool(
-        cc,
-        &[
-            asm.display().to_string(),
-            runtime.display().to_string(),
-            "-o".to_owned(),
-            executable.display().to_string(),
-        ],
-    )?;
+    let mut compiler_arguments = Vec::new();
+    for (index, module) in qbe_modules.iter().enumerate() {
+        if !module.contains("function ") && !module.contains("data ") {
+            continue;
+        }
+        let ssa = directory.join(format!("module_{index}.ssa"));
+        let asm = directory.join(format!("module_{index}.s"));
+        fs::write(&ssa, module)
+            .map_err(|error| format!("could not write '{}': {error}", ssa.display()))?;
+        run_tool(
+            qbe_bin,
+            &[
+                "-t".to_owned(),
+                "amd64_sysv".to_owned(),
+                "-o".to_owned(),
+                asm.display().to_string(),
+                ssa.display().to_string(),
+            ],
+        )?;
+        compiler_arguments.push(asm.display().to_string());
+    }
+    if compiler_arguments.is_empty() {
+        return Err("no source module emitted native code".to_owned());
+    }
+    compiler_arguments.extend([
+        runtime.display().to_string(),
+        "-o".to_owned(),
+        executable.display().to_string(),
+    ]);
+    run_tool(cc, &compiler_arguments)?;
 
     let output = Command::new(&executable)
         .output()
@@ -893,5 +1214,95 @@ mod tests {
             .expect("the full pipeline should succeed");
         assert!(qbe.contains("copy 3"));
         assert!(!qbe.contains(" =l add "));
+    }
+
+    #[test]
+    fn resolves_a_manifest_local_library_as_a_module() {
+        let directory =
+            temp_directory(Path::new("local-library")).expect("test directory should be created");
+        let app = directory.join("app");
+        let library = directory.join("library");
+        fs::create_dir_all(app.join("src")).expect("app source directory should be created");
+        fs::create_dir_all(library.join("src"))
+            .expect("library source directory should be created");
+        fs::write(
+            app.join("axle.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\
+             [dependencies]\nutil = \"../library\"\n",
+        )
+        .expect("app manifest should be written");
+        fs::write(
+            app.join("src/main.axl"),
+            "mod core;\n\
+             import \"util\" as util;\n\
+             fn init() -> int { print(\"app init\"); return 0; }\n\
+             fn main() -> int { return util::answer() + core::value(); }\n",
+        )
+        .expect("app source should be written");
+        fs::write(
+            app.join("src/core.axl"),
+            "pub fn value() -> int { return 1; }\n",
+        )
+        .expect("local module source should be written");
+        fs::write(
+            library.join("axle.toml"),
+            "[package]\nname = \"library\"\nversion = \"0.1.0\"\n",
+        )
+        .expect("library manifest should be written");
+        fs::write(
+            library.join("src/lib.axl"),
+            "pub fn init() -> int { print(\"library init\"); return 0; }\n\
+             pub fn answer() -> int { return 42; }\n",
+        )
+        .expect("library source should be written");
+
+        let result = (|| {
+            let unit = build_source_unit(&app)?;
+            let program = axle_parser::parse(&unit.code).map_err(|error| error.to_string())?;
+            let type_info = axle_types::check_with_modules(&program, &unit.code, &unit.modules)
+                .map_err(|errors| {
+                    errors
+                        .into_iter()
+                        .map(|error| error.message)
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                })?;
+            let ir = axle_ir::lower(&program, &type_info).map_err(|error| error.to_string())?;
+            let cfg = axle_cfg::lower(&ir).map_err(|error| error.to_string())?;
+            let optimized =
+                axle_opt::optimize(&cfg, &unit.code).map_err(|error| error.to_string())?;
+            let qbe_modules =
+                axle_codegen::emit_qbe_modules(&optimized.program, &unit.code, &unit.modules)
+                    .map_err(|error| error.to_string())?;
+            if qbe_modules.len() != 3 {
+                return Err("each source file should produce its own QBE unit".to_owned());
+            }
+            if !qbe_modules[0].contains("export function")
+                || !qbe_modules[1].contains("export function")
+            {
+                return Err("module functions should be externally linkable".to_owned());
+            }
+            let qbe = qbe_modules.last().ok_or("root module should be emitted")?;
+            let entry = qbe
+                .find("export function w $main")
+                .ok_or("native entry point should be emitted")?;
+            let entry = &qbe[entry..];
+            let library_init = entry
+                .find("call $axle_fn1()")
+                .ok_or("library initializer should run first")?;
+            let app_init = entry
+                .find("call $axle_fn3()")
+                .ok_or("package initializer should run after its dependency")?;
+            let main = entry
+                .find("call $axle_fn4()")
+                .ok_or("main should run after module initialization")?;
+            if !(library_init < app_init && app_init < main) {
+                return Err("module initialization order is not dependency-first".to_owned());
+            }
+            Ok::<_, String>(())
+        })();
+
+        fs::remove_dir_all(&directory).expect("temporary package should be removed");
+        result.expect("local dependency should compile through all compiler stages");
     }
 }

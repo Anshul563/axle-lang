@@ -1,0 +1,6 @@
+mod startup_failure;
+
+fn main() -> int {
+    print("main must not run");
+    return 0;
+}

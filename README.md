@@ -9,13 +9,13 @@ can be freed together after a response is sent.
 
 Axle is an early prototype. The lexer, parser, type checker, structured IR,
 control-flow graph lowering, and a CFG optimizer are present. The language
-supports `int`, `bool`, `string`, string concatenation, `len`, byte indexing,
-functions, control flow, nested structs and fixed aggregate fields, fixed-size
-and growable arrays with indexing, substring support, and multi-file programs
-joined with `import`. Structs and arrays can cross function boundaries by value. The
-optimizer folds constants, propagates constant locals, removes unreachable
-blocks and dead stores, and eliminates unused values. The CLI can emit QBE IL,
-build native executables for 64-bit Linux (amd64 SysV), and run the language
+supports `int`, `bool`, `string`, string operations, functions, control flow,
+nested structs and arrays, and namespaced multi-file modules with visibility
+rules. Local-path packages can be built with per-module QBE/assembly units and
+module initialization hooks. Structs and arrays can cross function boundaries
+by value. The optimizer folds constants, propagates constant locals, removes
+unreachable blocks and dead stores, and eliminates unused values. The CLI can
+build native executables for 64-bit Linux (amd64 SysV) and run the language
 test suite. The language definition lives in
 [`docs/spec.md`](docs/spec.md) and the long-term plan in
 [`docs/roadmap.md`](docs/roadmap.md).
@@ -48,10 +48,22 @@ cargo run -p axle_cli --bin axle -- build ../examples/hello.axl -o /tmp/hello
 cargo run -p axle_cli --bin axle -- test ../tests/cases
 ```
 
+An executable package can be checked or built by passing its directory or
+manifest path:
+
+```sh
+cargo run -p axle_cli --bin axle -- check ../my-service
+cargo run -p axle_cli --bin axle -- build ../my-service -o /tmp/my-service
+```
+
 The build command requires QBE and a C compiler. Set `AXLE_QBE` to a custom
 QBE executable path or `CC`/`AXLE_CC` to a custom C compiler; it defaults to
-`qbe` and `cc`. Without `-o`, the executable is written beside the source file
-using the source filename stem.
+`qbe` and `cc`. Without `-o`, a source file builds beside that file using its
+stem; a package builds to `target/<directory-name>` within the package.
+
+Packages use `axle.toml`, `src/main.axl` (or `src/lib.axl` for a library), and
+local path dependencies. Package registry resolution and incremental build
+caching are not implemented yet; see [`docs/spec.md`](docs/spec.md).
 
 `axle test` walks `tests/cases`, runs every `.axl` file through the entire
 pipeline, and compares the native program's standard output and exit code with

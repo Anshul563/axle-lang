@@ -1,0 +1,11 @@
+mod startup;
+
+fn init() -> int {
+    print("root init");
+    return 0;
+}
+
+fn main() -> int {
+    print("main");
+    return 0;
+}

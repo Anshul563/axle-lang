@@ -1,14 +1,14 @@
-import "math.axl";
+import "math.axl" as math;
 
-struct Greeting {
+pub struct Greeting {
     prefix: string,
     count: int,
 }
 
-fn greet(name: string) -> string {
+pub fn greet(name: string) -> string {
     return "Hello, " + name + "!";
 }
 
-fn doubled(value: int) -> int {
-    return double(value);
+pub fn doubled(value: int) -> int {
+    return math::double(value);
 }
