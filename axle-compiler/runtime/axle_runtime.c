@@ -9,6 +9,8 @@
 #include <time.h>
 
 #include "axle_runtime.h"
+#include "axle_stdlib.h"
+#include "axle_http.h"
 
 typedef struct {
     unsigned char *data;
@@ -112,6 +114,202 @@ static axle_string *axle_alloc_string(uint64_t length) {
     value->data = data;
     value->length = length;
     return value;
+}
+
+static const char *axle_string_data(axle_string *text) {
+    return text == NULL ? "" : (const char *)text->data;
+}
+
+static uint64_t axle_string_length(axle_string *text) {
+    return text == NULL ? 0 : text->length;
+}
+
+void axle_log_builtin(int64_t level, axle_string *message) {
+    if (level < AXLE_LOG_TRACE || level > AXLE_LOG_ERROR) {
+        level = AXLE_LOG_INFO;
+    }
+    axle_log_write((axle_log_level)level, "%.*s",
+                   (int)axle_string_length(message),
+                   axle_string_data(message));
+}
+
+int32_t axle_time_monotonic_builtin(void) {
+    int64_t value;
+    return axle_time_monotonic_ms(&value) ? (int32_t)value : -1;
+}
+
+int32_t axle_time_unix_builtin(void) {
+    int64_t value;
+    return axle_time_unix_ms(&value) ? (int32_t)value : -1;
+}
+
+int32_t axle_time_sleep_builtin(int64_t milliseconds) {
+    return axle_time_sleep_ms((uint64_t)(milliseconds < 0 ? 0 : milliseconds))
+               ? 0
+               : -1;
+}
+
+void *axle_json_parse_builtin(axle_string *text) {
+    axle_json_error error;
+    return axle_json_parse(axle_string_data(text), axle_string_length(text),
+                           &error);
+}
+
+axle_string *axle_json_serialize_builtin(void *value) {
+    size_t length = 0;
+    char *text = axle_json_serialize((const axle_json *)value, &length);
+    if (text == NULL) {
+        return NULL;
+    }
+    axle_string *result = axle_alloc_string(length);
+    memcpy(result->data, text, length);
+    free(text);
+    return result;
+}
+
+void *axle_json_object_builtin(void) { return axle_json_new_object(); }
+void *axle_json_array_builtin(void) { return axle_json_new_array(); }
+void *axle_json_string_builtin(axle_string *text) {
+    return axle_json_new_string(axle_string_data(text), axle_string_length(text));
+}
+void *axle_json_number_builtin(int64_t value) {
+    return axle_json_new_number((double)value);
+}
+void *axle_json_bool_builtin(int32_t value) {
+    return axle_json_new_bool(value != 0);
+}
+int32_t axle_json_object_set_builtin(void *object, axle_string *key, void *child) {
+    return axle_json_object_set((axle_json *)object,
+                                axle_string_data(key),
+                                (axle_json *)child)
+               ? 1
+               : 0;
+}
+void *axle_json_object_get_builtin(void *object, axle_string *key) {
+    return (void *)axle_json_object_get((const axle_json *)object,
+                                        axle_string_data(key));
+}
+int32_t axle_json_array_append_builtin(void *array, void *child) {
+    return axle_json_array_append((axle_json *)array, (axle_json *)child)
+               ? 1
+               : 0;
+}
+void *axle_json_array_get_builtin(void *array, int64_t index) {
+    if (index < 0) {
+        return NULL;
+    }
+    return (void *)axle_json_array_get((const axle_json *)array,
+                                       (size_t)index);
+}
+
+void *axle_map_new_builtin(void) { return axle_map_new(); }
+int32_t axle_map_set_builtin(void *map, axle_string *key, int64_t value) {
+    return axle_map_set((axle_map *)map, axle_string_data(key),
+                        (void *)(uintptr_t)value)
+               ? 1
+               : 0;
+}
+int64_t axle_map_get_builtin(void *map, axle_string *key) {
+    void *value = NULL;
+    return axle_map_get((const axle_map *)map, axle_string_data(key), &value)
+               ? (int64_t)(uintptr_t)value
+               : 0;
+}
+int32_t axle_map_remove_builtin(void *map, axle_string *key) {
+    return axle_map_remove((axle_map *)map, axle_string_data(key)) ? 1 : 0;
+}
+int64_t axle_map_size_builtin(void *map) {
+    return (int64_t)axle_map_size((const axle_map *)map);
+}
+
+void *axle_set_new_builtin(void) { return axle_set_new(); }
+int32_t axle_set_add_builtin(void *set, axle_string *key) {
+    return axle_set_add((axle_set *)set, axle_string_data(key)) ? 1 : 0;
+}
+int32_t axle_set_contains_builtin(void *set, axle_string *key) {
+    return axle_set_contains((const axle_set *)set, axle_string_data(key))
+               ? 1
+               : 0;
+}
+int32_t axle_set_remove_builtin(void *set, axle_string *key) {
+    return axle_set_remove((axle_set *)set, axle_string_data(key)) ? 1 : 0;
+}
+int64_t axle_set_size_builtin(void *set) {
+    return (int64_t)axle_set_size((const axle_set *)set);
+}
+
+int32_t axle_http_router_add_named_builtin(void *router,
+                                           axle_string *method,
+                                           axle_string *path,
+                                           int64_t handler_id) {
+    return axle_http_router_add_named((axle_http_router *)router,
+                                      axle_string_data(method),
+                                      axle_string_data(path),
+                                      (uint64_t)(handler_id < 0 ? 0
+                                                                : handler_id));
+}
+
+int32_t axle_http_server_run_builtin(void *router,
+                                     axle_string *address,
+                                     int64_t port) {
+    return axle_http_server_run((axle_http_router *)router,
+                                address == NULL ? NULL : axle_string_data(address),
+                                port);
+}
+
+static axle_string *axle_string_from_bytes(const void *data, uint64_t length) {
+    axle_string *text = axle_alloc_string(length);
+    if (length != 0) {
+        memcpy(text->data, data, (size_t)length);
+    }
+    return text;
+}
+
+axle_string *axle_http_request_method_builtin(void *request) {
+    return axle_string_from_bytes(
+        axle_http_request_method((const axle_http_request *)request),
+        strlen(axle_http_request_method((const axle_http_request *)request)));
+}
+
+axle_string *axle_http_request_path_builtin(void *request) {
+    return axle_string_from_bytes(
+        axle_http_request_path((const axle_http_request *)request),
+        strlen(axle_http_request_path((const axle_http_request *)request)));
+}
+
+axle_string *axle_http_request_body_builtin(void *request) {
+    size_t length = 0;
+    const unsigned char *body =
+        axle_http_request_body((const axle_http_request *)request, &length);
+    return axle_string_from_bytes(body, (uint64_t)length);
+}
+
+axle_string *axle_http_request_header_builtin(void *request,
+                                               axle_string *name) {
+    const char *value =
+        axle_http_request_header((const axle_http_request *)request,
+                                 axle_string_data(name));
+    return axle_string_from_bytes(value == NULL ? "" : value,
+                                  value == NULL ? 0 : strlen(value));
+}
+
+int32_t axle_http_response_status_builtin(void *response, int64_t status) {
+    return axle_http_response_set_status((axle_http_response *)response,
+                                         (unsigned)status);
+}
+
+int32_t axle_http_response_body_builtin(void *response, axle_string *body) {
+    return axle_http_response_set_body((axle_http_response *)response,
+                                       axle_string_data(body),
+                                       axle_string_length(body));
+}
+
+int32_t axle_http_response_header_builtin(void *response,
+                                           axle_string *name,
+                                           axle_string *value) {
+    return axle_http_response_set_header((axle_http_response *)response,
+                                         axle_string_data(name),
+                                         axle_string_data(value));
 }
 
 void *axle_alloc(uint64_t size) {

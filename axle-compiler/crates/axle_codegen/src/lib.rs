@@ -2,7 +2,7 @@ use axle_cfg::{
     BasicBlock, BlockId, CfgFunction, CfgProgram, CfgStruct, CfgVector, Constant, Instruction,
     InstructionKind, Terminator, ValueId,
 };
-use axle_ir::{IrBinaryOperator, IrUnaryOperator, TaskBuiltin};
+use axle_ir::{IrBinaryOperator, IrUnaryOperator, ServiceBuiltin, TaskBuiltin};
 use axle_parser::Span;
 use axle_types::{ArrayId, FunctionId, LocalId, StructId, Type, VectorId};
 use std::collections::{HashMap, HashSet};
@@ -124,6 +124,26 @@ fn emit_qbe_unit(
     for function in functions {
         output.push_str(&function);
         output.push('\n');
+    }
+    for function in &program.functions {
+        if function.id.0 >= 16 {
+            continue;
+        }
+        if function.parameters.len() == 2
+            && function.parameters[0].ty == Type::HttpRequest
+            && function.parameters[1].ty == Type::HttpResponse
+            && function.return_type == Type::Int
+        {
+            writeln!(
+                output,
+                "export function w $axle_http_handler_{}(l %request, l %response) {{\n@entry\n\
+\t%result =w call $axle_fn{}(l %request, l %response)\n\
+\tret %result\n}}\n",
+                function.id.0,
+                function.id.0
+            )
+            .expect("writing to a String cannot fail");
+        }
     }
     if let Some(function_id) = main_function {
         output.push_str(
@@ -292,12 +312,15 @@ impl ModuleEmitter<'_> {
         {
             return Err(self.error(function.span, "async function task type was not registered"));
         }
-        if matches!(function.return_type, Type::Struct(_) | Type::Array(_) | Type::Vector(_)) {
-            return Err(self.error(
-                function.span,
-                "async aggregate return types are not supported yet",
-            ));
-        }
+        let async_result_size = match function.return_type {
+            Type::Struct(id) => self.struct_layout(id, function.span)?.size,
+            Type::Array(id) => self.array_layout(id, function.span)?.size,
+            Type::Vector(_) => 8,
+            Type::Task(_) | Type::Json | Type::Map | Type::Set
+            | Type::HttpRequest | Type::HttpResponse
+            | Type::HttpRouter | Type::HttpServer => 8,
+            Type::Int | Type::String | Type::Bool => 8,
+        };
 
         let value_types = collect_value_types(function)?;
         let negated_min_literals = collect_negated_min_literals(function, self.source);
@@ -341,9 +364,9 @@ impl ModuleEmitter<'_> {
         output.push_str(") {\n@entry\n");
         writeln!(
             output,
-            "\t%task =l call $axle_task_create(l $axle_fn{}_poll, l {}, l 8)\n\
+            "\t%task =l call $axle_task_create(l $axle_fn{}_poll, l {}, l {})\n\
 \t%frame =l call $axle_task_frame(l %task)",
-            function.id.0, layout.frame_size
+            function.id.0, layout.frame_size, async_result_size
         )
         .expect("writing to a String cannot fail");
 
@@ -400,7 +423,10 @@ impl ModuleEmitter<'_> {
             local_offsets.insert(local.id, offset);
             let size = match local.ty {
                 Type::Bool => 4,
-                Type::Int | Type::String | Type::Vector(_) | Type::Task(_) => 8,
+                Type::Int | Type::String | Type::Vector(_) | Type::Task(_)
+                | Type::Json | Type::Map | Type::Set
+                | Type::HttpRequest | Type::HttpResponse
+                | Type::HttpRouter | Type::HttpServer => 8,
                 Type::Struct(id) => self.struct_layout(id, local.name)?.size,
                 Type::Array(id) => self.array_layout(id, local.name)?.size,
             };
@@ -654,12 +680,39 @@ impl ModuleEmitter<'_> {
                     let result_address = self.fresh_scratch();
                     writeln!(
                         output,
-                        "\t{result_address} =l call $axle_task_result_storage(l %task)\n\
-\t{} %v{}, {result_address}\n\tret 1",
-                        store_instruction(function.return_type),
-                        value.0
+                        "\t{result_address} =l call $axle_task_result_storage(l %task)",
                     )
                     .expect("writing to a String cannot fail");
+                    match function.return_type {
+                        Type::Struct(id) => {
+                            let size = self.struct_layout(id, block.span)?.size;
+                            self.emit_bytes_copy(
+                                &format!("%v{}", value.0),
+                                result_address.clone(),
+                                size,
+                                output,
+                            );
+                        }
+                        Type::Array(id) => {
+                            let size = self.array_layout(id, block.span)?.size;
+                            self.emit_bytes_copy(
+                                &format!("%v{}", value.0),
+                                result_address.clone(),
+                                size,
+                                output,
+                            );
+                        }
+                        _ => {
+                            writeln!(
+                                output,
+                                "\t{} %v{}, {result_address}",
+                                store_instruction(function.return_type),
+                                value.0
+                            )
+                            .expect("writing to a String cannot fail");
+                        }
+                    }
+                    output.push_str("\tret 1\n");
                 }
                 Terminator::Unreachable => output.push_str("\tret -1\n"),
                 _ => self.emit_terminator(function, block, value_types, output)?,
@@ -702,19 +755,45 @@ impl ModuleEmitter<'_> {
 \tstorel {state}, {state_address}\n\
 \tret 0\n\
 @await_ready_{state}\n\
-\t{result_pointer} =l call $axle_task_result(l %v{task})\n\
-\t%v{result} ={} {} {result_pointer}",
-            qbe_type(ty),
-            load_instruction(ty),
+\t{result_pointer} =l call $axle_task_result(l %v{task})",
             status = status,
             failed = failed,
             ready = ready,
             result_pointer = result_pointer,
             state_address = state_address,
             task = task.0,
-            result = result.0,
         )
         .expect("writing to a String cannot fail");
+        match ty {
+            Type::Struct(id) => {
+                let size = self.struct_layout(id, span)?.size;
+                let copy = self.fresh_scratch();
+                writeln!(output, "\t{copy} =l call $axle_alloc(l {size})")
+                    .expect("writing to a String cannot fail");
+                self.emit_bytes_copy(&result_pointer, copy.clone(), size, output);
+                writeln!(output, "\t%v{} =l copy {copy}", result.0)
+                    .expect("writing to a String cannot fail");
+            }
+            Type::Array(id) => {
+                let size = self.array_layout(id, span)?.size;
+                let copy = self.fresh_scratch();
+                writeln!(output, "\t{copy} =l call $axle_alloc(l {size})")
+                    .expect("writing to a String cannot fail");
+                self.emit_bytes_copy(&result_pointer, copy.clone(), size, output);
+                writeln!(output, "\t%v{} =l copy {copy}", result.0)
+                    .expect("writing to a String cannot fail");
+            }
+            _ => {
+                writeln!(
+                    output,
+                    "\t%v{} ={} {} {result_pointer}",
+                    result.0,
+                    qbe_type(ty),
+                    load_instruction(ty)
+                )
+                .expect("writing to a String cannot fail");
+            }
+        }
         Ok(())
     }
 
@@ -764,7 +843,10 @@ impl ModuleEmitter<'_> {
         for local in &function.locals {
             let (instruction, size) = match local.ty {
                 Type::Bool => ("alloc4", 4),
-                Type::Int | Type::String | Type::Vector(_) | Type::Task(_) => ("alloc8", 8),
+                Type::Int | Type::String | Type::Vector(_) | Type::Task(_)
+                | Type::Json | Type::Map | Type::Set
+                | Type::HttpRequest | Type::HttpResponse
+                | Type::HttpRouter | Type::HttpServer => ("alloc8", 8),
                 Type::Struct(id) => {
                     let size = self.struct_layout(id, local.name)?.size;
                     writeln!(
@@ -1349,7 +1431,14 @@ impl ModuleEmitter<'_> {
                         | Type::Struct(_)
                         | Type::Array(_)
                         | Type::Vector(_)
-                        | Type::Task(_) => writeln!(output, "\tstorel %v{}, {slot}", value.0),
+                        | Type::Task(_)
+                        | Type::Json
+                        | Type::Map
+                        | Type::Set
+                        | Type::HttpRequest
+                        | Type::HttpResponse
+                        | Type::HttpRouter
+                        | Type::HttpServer => writeln!(output, "\tstorel %v{}, {slot}", value.0),
                     }
                     .expect("writing to a String cannot fail");
                     writeln!(output, "\tcall $axle_vec_push(l %v{}, l {slot})", result.0)
@@ -1383,7 +1472,14 @@ impl ModuleEmitter<'_> {
                     | Type::Struct(_)
                     | Type::Array(_)
                     | Type::Vector(_)
-                    | Type::Task(_) => writeln!(output, "\tstorel %v{}, {slot}", value.0),
+                    | Type::Task(_)
+                    | Type::Json
+                    | Type::Map
+                    | Type::Set
+                    | Type::HttpRequest
+                    | Type::HttpResponse
+                    | Type::HttpRouter
+                    | Type::HttpServer => writeln!(output, "\tstorel %v{}, {slot}", value.0),
                 }
                 .expect("writing to a String cannot fail");
                 writeln!(output, "\tcall $axle_vec_push(l %v{}, l {slot})", vector.0)
@@ -1424,14 +1520,46 @@ impl ModuleEmitter<'_> {
                         argument.0
                     )
                     .expect("writing to a String cannot fail");
-                    writeln!(
-                        output,
-                        "\t%v{} ={} {} {result_pointer}",
-                        result.0,
-                        qbe_type(*ty),
-                        load_instruction(*ty)
-                    )
-                    .expect("writing to a String cannot fail");
+                    match ty {
+                        Type::Struct(id) => {
+                            let size = self.struct_layout(*id, instruction.span)?.size;
+                            let copy = self.fresh_scratch();
+                            writeln!(output, "\t{copy} =l call $axle_alloc(l {size})")
+                                .expect("writing to a String cannot fail");
+                            self.emit_bytes_copy(
+                                &result_pointer,
+                                copy.clone(),
+                                size,
+                                output,
+                            );
+                            writeln!(output, "\t%v{} =l copy {copy}", result.0)
+                                .expect("writing to a String cannot fail");
+                        }
+                        Type::Array(id) => {
+                            let size = self.array_layout(*id, instruction.span)?.size;
+                            let copy = self.fresh_scratch();
+                            writeln!(output, "\t{copy} =l call $axle_alloc(l {size})")
+                                .expect("writing to a String cannot fail");
+                            self.emit_bytes_copy(
+                                &result_pointer,
+                                copy.clone(),
+                                size,
+                                output,
+                            );
+                            writeln!(output, "\t%v{} =l copy {copy}", result.0)
+                                .expect("writing to a String cannot fail");
+                        }
+                        _ => {
+                            writeln!(
+                                output,
+                                "\t%v{} ={} {} {result_pointer}",
+                                result.0,
+                                qbe_type(*ty),
+                                load_instruction(*ty)
+                            )
+                            .expect("writing to a String cannot fail");
+                        }
+                    }
                 }
                 TaskBuiltin::Sleep => {
                     writeln!(
@@ -1442,6 +1570,77 @@ impl ModuleEmitter<'_> {
                     .expect("writing to a String cannot fail");
                 }
             },
+            InstructionKind::ServiceBuiltin {
+                result,
+                builtin,
+                arguments,
+                handler,
+                ty,
+            } => {
+                let call_name = match builtin {
+                    ServiceBuiltin::Log => "$axle_log_builtin",
+                    ServiceBuiltin::TimeMonotonic => "$axle_time_monotonic_builtin",
+                    ServiceBuiltin::TimeUnix => "$axle_time_unix_builtin",
+                    ServiceBuiltin::TimeSleep => "$axle_time_sleep_builtin",
+                    ServiceBuiltin::JsonParse => "$axle_json_parse_builtin",
+                    ServiceBuiltin::JsonSerialize => "$axle_json_serialize_builtin",
+                    ServiceBuiltin::JsonObject => "$axle_json_object_builtin",
+                    ServiceBuiltin::JsonArray => "$axle_json_array_builtin",
+                    ServiceBuiltin::JsonString => "$axle_json_string_builtin",
+                    ServiceBuiltin::JsonNumber => "$axle_json_number_builtin",
+                    ServiceBuiltin::JsonBool => "$axle_json_bool_builtin",
+                    ServiceBuiltin::JsonObjectSet => "$axle_json_object_set_builtin",
+                    ServiceBuiltin::JsonObjectGet => "$axle_json_object_get_builtin",
+                    ServiceBuiltin::JsonArrayAppend => "$axle_json_array_append_builtin",
+                    ServiceBuiltin::JsonArrayGet => "$axle_json_array_get_builtin",
+                    ServiceBuiltin::MapNew => "$axle_map_new_builtin",
+                    ServiceBuiltin::MapSet => "$axle_map_set_builtin",
+                    ServiceBuiltin::MapGet => "$axle_map_get_builtin",
+                    ServiceBuiltin::MapRemove => "$axle_map_remove_builtin",
+                    ServiceBuiltin::MapSize => "$axle_map_size_builtin",
+                    ServiceBuiltin::SetNew => "$axle_set_new_builtin",
+                    ServiceBuiltin::SetAdd => "$axle_set_add_builtin",
+                    ServiceBuiltin::SetContains => "$axle_set_contains_builtin",
+                    ServiceBuiltin::SetRemove => "$axle_set_remove_builtin",
+                    ServiceBuiltin::SetSize => "$axle_set_size_builtin",
+                    ServiceBuiltin::HttpRouterNew => "$axle_http_router_create",
+                    ServiceBuiltin::HttpRouterAdd => "$axle_http_router_add_named_builtin",
+                    ServiceBuiltin::HttpServe => "$axle_http_server_run_builtin",
+                    ServiceBuiltin::HttpRequestMethod => "$axle_http_request_method_builtin",
+                    ServiceBuiltin::HttpRequestPath => "$axle_http_request_path_builtin",
+                    ServiceBuiltin::HttpRequestBody => "$axle_http_request_body_builtin",
+                    ServiceBuiltin::HttpRequestHeader => "$axle_http_request_header_builtin",
+                    ServiceBuiltin::HttpResponseStatus => "$axle_http_response_status_builtin",
+                    ServiceBuiltin::HttpResponseBody => "$axle_http_response_body_builtin",
+                    ServiceBuiltin::HttpResponseHeader => "$axle_http_response_header_builtin",
+                };
+                write!(
+                    output,
+                    "\t%v{} ={} call ${}(",
+                    result.0,
+                    qbe_type(*ty),
+                    call_name.trim_start_matches('$')
+                )
+                .expect("writing to a String cannot fail");
+                for (index, argument) in arguments.iter().enumerate() {
+                    if index != 0 {
+                        output.push_str(", ");
+                    }
+                    let argument_type = *value_types
+                        .get(argument)
+                        .ok_or_else(|| self.error(instruction.span, "service argument has no type"))?;
+                    write!(output, "{} %v{}", qbe_type(argument_type), argument.0)
+                        .expect("writing to a String cannot fail");
+                }
+                if let Some(handler_id) = handler {
+                    if !arguments.is_empty() {
+                        output.push_str(", ");
+                    }
+                    write!(output, "l {}", handler_id.0)
+                        .expect("writing to a String cannot fail");
+                }
+                output.push_str(")\n");
+            }
             InstructionKind::Await { .. } => {
                 return Err(self.error(
                     instruction.span,
@@ -1538,6 +1737,15 @@ impl ModuleEmitter<'_> {
                     }
                     Type::Task(_) => {
                         return Err(self.error(instruction.span, "cannot print a task value"));
+                    }
+                    Type::Json
+                    | Type::Map
+                    | Type::Set
+                    | Type::HttpRequest
+                    | Type::HttpResponse
+                    | Type::HttpRouter
+                    | Type::HttpServer => {
+                        return Err(self.error(instruction.span, "cannot print a service value"));
                     }
                 }
             }
@@ -2167,7 +2375,8 @@ fn collect_value_types(function: &CfgFunction) -> Result<HashMap<ValueId, Type>,
                 }
                 InstructionKind::Pop { result, ty, .. }
                 | InstructionKind::TaskBuiltin { result, ty, .. }
-                | InstructionKind::Await { result, ty, .. } => Some((*result, *ty)),
+                | InstructionKind::Await { result, ty, .. }
+                | InstructionKind::ServiceBuiltin { result, ty, .. } => Some((*result, *ty)),
                 InstructionKind::StoreLocal { .. }
                 | InstructionKind::StoreField { .. }
                 | InstructionKind::StoreIndex { .. }
@@ -2267,7 +2476,8 @@ fn instruction_result(kind: &InstructionKind) -> Option<ValueId> {
         | InstructionKind::Push { result, .. }
         | InstructionKind::Pop { result, .. }
         | InstructionKind::TaskBuiltin { result, .. }
-        | InstructionKind::Await { result, .. } => Some(*result),
+        | InstructionKind::Await { result, .. }
+        | InstructionKind::ServiceBuiltin { result, .. } => Some(*result),
         InstructionKind::StoreLocal { .. }
         | InstructionKind::StoreField { .. }
         | InstructionKind::StoreIndex { .. }
@@ -2277,21 +2487,30 @@ fn instruction_result(kind: &InstructionKind) -> Option<ValueId> {
 
 fn qbe_type(ty: Type) -> &'static str {
     match ty {
-        Type::Int | Type::String | Type::Struct(_) | Type::Array(_) | Type::Vector(_) | Type::Task(_) => "l",
+        Type::Int | Type::String | Type::Struct(_) | Type::Array(_) | Type::Vector(_) | Type::Task(_)
+        | Type::Json | Type::Map | Type::Set
+        | Type::HttpRequest | Type::HttpResponse
+        | Type::HttpRouter | Type::HttpServer => "l",
         Type::Bool => "w",
     }
 }
 
 fn load_instruction(ty: Type) -> &'static str {
     match ty {
-        Type::Int | Type::String | Type::Struct(_) | Type::Array(_) | Type::Vector(_) | Type::Task(_) => "loadl",
+        Type::Int | Type::String | Type::Struct(_) | Type::Array(_) | Type::Vector(_) | Type::Task(_)
+        | Type::Json | Type::Map | Type::Set
+        | Type::HttpRequest | Type::HttpResponse
+        | Type::HttpRouter | Type::HttpServer => "loadl",
         Type::Bool => "loadw",
     }
 }
 
 fn store_instruction(ty: Type) -> &'static str {
     match ty {
-        Type::Int | Type::String | Type::Struct(_) | Type::Array(_) | Type::Vector(_) | Type::Task(_) => "storel",
+        Type::Int | Type::String | Type::Struct(_) | Type::Array(_) | Type::Vector(_) | Type::Task(_)
+        | Type::Json | Type::Map | Type::Set
+        | Type::HttpRequest | Type::HttpResponse
+        | Type::HttpRouter | Type::HttpServer => "storel",
         Type::Bool => "storew",
     }
 }
@@ -2323,6 +2542,28 @@ mod tests {
         assert!(output.contains("$axle_fn0_state"));
         assert!(output.contains("$axle_task_create"));
         assert!(output.contains("$axle_task_result_storage"));
+    }
+
+    #[test]
+    fn emits_named_http_handler_and_service_calls() {
+        let output = emit_source(
+            "fn hello(request: HttpRequest, response: HttpResponse) -> int {
+                http_response_status(response, 200);
+                return 0;
+             }
+             fn main() -> int {
+                let router = http_router_new();
+                http_router_add(router, \"GET\", \"/\", hello);
+                let json = json_object();
+                log(3, json_serialize(json));
+                return http_serve(router, \"127.0.0.1\", 8080);
+             }",
+        )
+        .expect("service source should emit QBE");
+        assert!(output.contains("$axle_http_handler_0"));
+        assert!(output.contains("$axle_http_router_add_named_builtin"));
+        assert!(output.contains("$axle_http_server_run_builtin"));
+        assert!(output.contains("$axle_json_object_builtin"));
     }
 
     #[test]

@@ -219,6 +219,7 @@ fn fold_instruction(
         | InstructionKind::Pop { .. }
         | InstructionKind::TaskBuiltin { .. }
         | InstructionKind::Await { .. }
+        | InstructionKind::ServiceBuiltin { .. }
         | InstructionKind::StoreIndex { .. }
         | InstructionKind::Print { .. } => {}
     }
@@ -647,6 +648,7 @@ fn eliminate_dead_values(function: &mut CfgFunction, stats: &mut OptimizeStats) 
                     | InstructionKind::Print { .. }
                     | InstructionKind::TaskBuiltin { .. }
                     | InstructionKind::Await { .. } => None,
+                    InstructionKind::ServiceBuiltin { .. } => None,
                 };
                 result.is_none_or(|result| used.contains(&result))
             });
@@ -731,6 +733,9 @@ fn collect_used_values(function: &CfgFunction) -> HashSet<ValueId> {
                 InstructionKind::TaskBuiltin { argument, .. }
                 | InstructionKind::Await { task: argument, .. } => {
                     used.insert(*argument);
+                }
+                InstructionKind::ServiceBuiltin { arguments, .. } => {
+                    used.extend(arguments.iter().copied());
                 }
                 InstructionKind::StoreIndex { base, index, value } => {
                     used.insert(*base);
@@ -1009,6 +1014,11 @@ fn apply_renames(
                 InstructionKind::TaskBuiltin { argument, .. }
                 | InstructionKind::Await { task: argument, .. } => {
                     *argument = resolve_value(*argument, renames)?;
+                }
+                InstructionKind::ServiceBuiltin { arguments, .. } => {
+                    for argument in arguments {
+                        *argument = resolve_value(*argument, renames)?;
+                    }
                 }
                 InstructionKind::StoreIndex { base, index, value } => {
                     *base = resolve_value(*base, renames)?;

@@ -1,0 +1,18 @@
+fn hello(request: HttpRequest, response: HttpResponse) -> int {
+    http_response_status(response, 200);
+    http_response_header(response, "Content-Type", "text/plain");
+    http_response_body(response, "Hello from Axle");
+    return 0;
+}
+
+fn main() -> int {
+    let router = http_router_new();
+    http_router_add(router, "GET", "/", hello);
+
+    let json = json_object();
+    json_object_set(json, "service", json_string("axle"));
+    let values = map_new();
+    map_set(values, "status", 200);
+    log(3, json_serialize(json));
+    return http_serve(router, "127.0.0.1", 8080);
+}

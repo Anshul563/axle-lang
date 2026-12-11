@@ -77,6 +77,10 @@ axle_http_server *axle_http_server_create(axle_http_router *router,
 void axle_http_server_destroy(axle_http_server *server);
 uint16_t axle_http_server_port(const axle_http_server *server);
 int axle_http_server_step(axle_http_server *server, int timeout_ms);
+int axle_http_router_add_named(axle_http_router *router, const char *method,
+                               const char *path, uint64_t handler_id);
+int axle_http_server_run(axle_http_router *router, const char *address,
+                         uint64_t port);
 
 #ifdef __cplusplus
 }

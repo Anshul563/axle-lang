@@ -34,6 +34,13 @@ pub enum Type {
     Array(ArrayId),
     Vector(VectorId),
     Task(TaskId),
+    Json,
+    Map,
+    Set,
+    HttpRequest,
+    HttpResponse,
+    HttpRouter,
+    HttpServer,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -53,6 +60,41 @@ pub enum Builtin {
     Spawn,
     Run,
     Sleep,
+    Log,
+    TimeMonotonic,
+    TimeUnix,
+    TimeSleep,
+    JsonParse,
+    JsonSerialize,
+    JsonObject,
+    JsonArray,
+    JsonString,
+    JsonNumber,
+    JsonBool,
+    JsonObjectSet,
+    JsonObjectGet,
+    JsonArrayAppend,
+    JsonArrayGet,
+    MapNew,
+    MapSet,
+    MapGet,
+    MapRemove,
+    MapSize,
+    SetNew,
+    SetAdd,
+    SetContains,
+    SetRemove,
+    SetSize,
+    HttpRouterNew,
+    HttpRouterAdd,
+    HttpServe,
+    HttpRequestMethod,
+    HttpRequestPath,
+    HttpRequestBody,
+    HttpRequestHeader,
+    HttpResponseStatus,
+    HttpResponseBody,
+    HttpResponseHeader,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,6 +159,13 @@ impl fmt::Display for Type {
             Self::Array(_) => "array",
             Self::Vector(_) => "vector",
             Self::Task(_) => "task",
+            Self::Json => "Json",
+            Self::Map => "Map",
+            Self::Set => "Set",
+            Self::HttpRequest => "HttpRequest",
+            Self::HttpResponse => "HttpResponse",
+            Self::HttpRouter => "HttpRouter",
+            Self::HttpServer => "HttpServer",
         };
         formatter.write_str(name)
     }
@@ -334,6 +383,20 @@ impl<'a> Checker<'a> {
             TypeKind::String => Some(Type::String),
             TypeKind::Named(name) => {
                 let text = self.text(*name).to_owned();
+                let builtin_type = match text.as_str() {
+                    "Json" => Some(Type::Json),
+                    "Map" => Some(Type::Map),
+                    "Set" => Some(Type::Set),
+                    "HttpRequest" => Some(Type::HttpRequest),
+                    "HttpResponse" => Some(Type::HttpResponse),
+                    "HttpRouter" => Some(Type::HttpRouter),
+                    "HttpServer" => Some(Type::HttpServer),
+                    _ => None,
+                };
+                if let Some(ty) = builtin_type {
+                    self.type_info.type_refs.insert(type_ref.span, ty);
+                    return Some(ty);
+                }
                 let (qualified, external) = self.resolve_qualified(*name);
                 match self.structs.get(&qualified).copied() {
                     Some(id) if !external || self.is_struct_public(id) => Some(Type::Struct(id)),
@@ -989,6 +1052,49 @@ impl<'a> Checker<'a> {
             }
             return None;
         }
+        if !external {
+            let builtin = match function_name.as_str() {
+                "log" => Some(Builtin::Log),
+                "time_monotonic_ms" => Some(Builtin::TimeMonotonic),
+                "time_unix_ms" => Some(Builtin::TimeUnix),
+                "time_sleep_ms" => Some(Builtin::TimeSleep),
+                "json_parse" => Some(Builtin::JsonParse),
+                "json_serialize" => Some(Builtin::JsonSerialize),
+                "json_object" => Some(Builtin::JsonObject),
+                "json_array" => Some(Builtin::JsonArray),
+                "json_string" => Some(Builtin::JsonString),
+                "json_number" => Some(Builtin::JsonNumber),
+                "json_bool" => Some(Builtin::JsonBool),
+                "json_object_set" => Some(Builtin::JsonObjectSet),
+                "json_object_get" => Some(Builtin::JsonObjectGet),
+                "json_array_append" => Some(Builtin::JsonArrayAppend),
+                "json_array_get" => Some(Builtin::JsonArrayGet),
+                "map_new" => Some(Builtin::MapNew),
+                "map_set" => Some(Builtin::MapSet),
+                "map_get" => Some(Builtin::MapGet),
+                "map_remove" => Some(Builtin::MapRemove),
+                "map_size" => Some(Builtin::MapSize),
+                "set_new" => Some(Builtin::SetNew),
+                "set_add" => Some(Builtin::SetAdd),
+                "set_contains" => Some(Builtin::SetContains),
+                "set_remove" => Some(Builtin::SetRemove),
+                "set_size" => Some(Builtin::SetSize),
+                "http_router_new" => Some(Builtin::HttpRouterNew),
+                "http_router_add" => Some(Builtin::HttpRouterAdd),
+                "http_serve" => Some(Builtin::HttpServe),
+                "http_request_method" => Some(Builtin::HttpRequestMethod),
+                "http_request_path" => Some(Builtin::HttpRequestPath),
+                "http_request_body" => Some(Builtin::HttpRequestBody),
+                "http_request_header" => Some(Builtin::HttpRequestHeader),
+                "http_response_status" => Some(Builtin::HttpResponseStatus),
+                "http_response_body" => Some(Builtin::HttpResponseBody),
+                "http_response_header" => Some(Builtin::HttpResponseHeader),
+                _ => None,
+            };
+            if let Some(builtin) = builtin {
+                return self.check_service_builtin(name, arguments, builtin);
+            }
+        }
         let Some(signature) = self.functions.get(&qualified_name).cloned() else {
             for argument in arguments {
                 self.check_expression(argument);
@@ -1027,6 +1133,269 @@ impl<'a> Checker<'a> {
         } else {
             Some(signature.return_type)
         }
+    }
+
+    fn check_service_builtin(
+        &mut self,
+        name: Span,
+        arguments: &[Expr],
+        builtin: Builtin,
+    ) -> Option<Type> {
+        let result = match builtin {
+            Builtin::Log => {
+                self.require_arity(name, arguments, 2, "log")?;
+                self.require_expr_type(&arguments[0], Type::Int, "log level");
+                self.require_expr_type(&arguments[1], Type::String, "log message");
+                Type::Int
+            }
+            Builtin::TimeMonotonic | Builtin::TimeUnix => {
+                self.require_arity(name, arguments, 0, "time builtin")?;
+                Type::Int
+            }
+            Builtin::TimeSleep => {
+                self.require_arity(name, arguments, 1, "time_sleep_ms")?;
+                self.require_expr_type(&arguments[0], Type::Int, "time_sleep_ms duration");
+                Type::Int
+            }
+            Builtin::JsonParse => {
+                self.require_arity(name, arguments, 1, "json_parse")?;
+                self.require_expr_type(&arguments[0], Type::String, "json_parse text");
+                Type::Json
+            }
+            Builtin::JsonSerialize => {
+                self.require_arity(name, arguments, 1, "json_serialize")?;
+                self.require_expr_type(&arguments[0], Type::Json, "json_serialize value");
+                Type::String
+            }
+            Builtin::JsonObject | Builtin::JsonArray => {
+                self.require_arity(name, arguments, 0, "json constructor")?;
+                Type::Json
+            }
+            Builtin::JsonString => {
+                self.require_arity(name, arguments, 1, "json_string")?;
+                self.require_expr_type(&arguments[0], Type::String, "json_string value");
+                Type::Json
+            }
+            Builtin::JsonNumber => {
+                self.require_arity(name, arguments, 1, "json_number")?;
+                self.require_expr_type(&arguments[0], Type::Int, "json_number value");
+                Type::Json
+            }
+            Builtin::JsonBool => {
+                self.require_arity(name, arguments, 1, "json_bool")?;
+                self.require_expr_type(&arguments[0], Type::Bool, "json_bool value");
+                Type::Json
+            }
+            Builtin::JsonObjectSet => {
+                self.require_arity(name, arguments, 3, "json_object_set")?;
+                self.require_expr_type(&arguments[0], Type::Json, "JSON object");
+                self.require_expr_type(&arguments[1], Type::String, "JSON key");
+                self.require_expr_type(&arguments[2], Type::Json, "JSON value");
+                Type::Bool
+            }
+            Builtin::JsonObjectGet => {
+                self.require_arity(name, arguments, 2, "json_object_get")?;
+                self.require_expr_type(&arguments[0], Type::Json, "JSON object");
+                self.require_expr_type(&arguments[1], Type::String, "JSON key");
+                Type::Json
+            }
+            Builtin::JsonArrayAppend => {
+                self.require_arity(name, arguments, 2, "json_array_append")?;
+                self.require_expr_type(&arguments[0], Type::Json, "JSON array");
+                self.require_expr_type(&arguments[1], Type::Json, "JSON value");
+                Type::Bool
+            }
+            Builtin::JsonArrayGet => {
+                self.require_arity(name, arguments, 2, "json_array_get")?;
+                self.require_expr_type(&arguments[0], Type::Json, "JSON array");
+                self.require_expr_type(&arguments[1], Type::Int, "JSON index");
+                Type::Json
+            }
+            Builtin::MapNew => {
+                self.require_arity(name, arguments, 0, "map_new")?;
+                Type::Map
+            }
+            Builtin::MapSet => {
+                self.require_arity(name, arguments, 3, "map_set")?;
+                self.require_expr_type(&arguments[0], Type::Map, "map");
+                self.require_expr_type(&arguments[1], Type::String, "map key");
+                self.require_expr_type(&arguments[2], Type::Int, "map value");
+                Type::Bool
+            }
+            Builtin::MapGet => {
+                self.require_arity(name, arguments, 2, "map_get")?;
+                self.require_expr_type(&arguments[0], Type::Map, "map");
+                self.require_expr_type(&arguments[1], Type::String, "map key");
+                Type::Int
+            }
+            Builtin::MapRemove => {
+                self.require_arity(name, arguments, 2, "map_remove")?;
+                self.require_expr_type(&arguments[0], Type::Map, "map");
+                self.require_expr_type(&arguments[1], Type::String, "map key");
+                Type::Bool
+            }
+            Builtin::MapSize => {
+                self.require_arity(name, arguments, 1, "map_size")?;
+                self.require_expr_type(&arguments[0], Type::Map, "map");
+                Type::Int
+            }
+            Builtin::SetNew => {
+                self.require_arity(name, arguments, 0, "set_new")?;
+                Type::Set
+            }
+            Builtin::SetAdd | Builtin::SetRemove | Builtin::SetContains => {
+                self.require_arity(name, arguments, 2, "set operation")?;
+                self.require_expr_type(&arguments[0], Type::Set, "set");
+                self.require_expr_type(&arguments[1], Type::String, "set key");
+                Type::Bool
+            }
+            Builtin::SetSize => {
+                self.require_arity(name, arguments, 1, "set_size")?;
+                self.require_expr_type(&arguments[0], Type::Set, "set");
+                Type::Int
+            }
+            Builtin::HttpRequestMethod | Builtin::HttpRequestPath
+            | Builtin::HttpRequestBody => {
+                self.require_arity(name, arguments, 1, "HTTP request accessor")?;
+                self.require_expr_type(&arguments[0], Type::HttpRequest, "HTTP request");
+                Type::String
+            }
+            Builtin::HttpRequestHeader => {
+                self.require_arity(name, arguments, 2, "http_request_header")?;
+                self.require_expr_type(&arguments[0], Type::HttpRequest, "HTTP request");
+                self.require_expr_type(&arguments[1], Type::String, "header name");
+                Type::String
+            }
+            Builtin::HttpResponseStatus => {
+                self.require_arity(name, arguments, 2, "http_response_status")?;
+                self.require_expr_type(&arguments[0], Type::HttpResponse, "HTTP response");
+                self.require_expr_type(&arguments[1], Type::Int, "HTTP status");
+                Type::Int
+            }
+            Builtin::HttpResponseBody => {
+                self.require_arity(name, arguments, 2, "http_response_body")?;
+                self.require_expr_type(&arguments[0], Type::HttpResponse, "HTTP response");
+                self.require_expr_type(&arguments[1], Type::String, "HTTP body");
+                Type::Int
+            }
+            Builtin::HttpResponseHeader => {
+                self.require_arity(name, arguments, 3, "http_response_header")?;
+                self.require_expr_type(&arguments[0], Type::HttpResponse, "HTTP response");
+                self.require_expr_type(&arguments[1], Type::String, "header name");
+                self.require_expr_type(&arguments[2], Type::String, "header value");
+                Type::Int
+            }
+            Builtin::HttpRouterNew => {
+                self.require_arity(name, arguments, 0, "http_router_new")?;
+                Type::HttpRouter
+            }
+            Builtin::HttpRouterAdd => {
+                self.require_arity(name, arguments, 4, "http_router_add")?;
+                self.require_expr_type(&arguments[0], Type::HttpRouter, "HTTP router");
+                self.require_expr_type(&arguments[1], Type::String, "HTTP method");
+                self.require_expr_type(&arguments[2], Type::String, "HTTP path");
+                match &arguments[3].kind {
+                    ExprKind::Variable { name } => {
+                        let handler_name = self.text(*name).to_owned();
+                        let (qualified, _) = self.resolve_qualified(*name);
+                        let Some(signature) = self.functions.get(&qualified).cloned() else {
+                            self.error(*name, format!("unknown route handler `{handler_name}`"));
+                            return None;
+                        };
+                        self.type_info
+                            .symbols
+                            .insert(*name, SymbolId::Function(signature.id));
+                        if signature.parameters.len() != 2
+                            || signature.parameters[0] != Type::HttpRequest
+                            || signature.parameters[1] != Type::HttpResponse
+                            || signature.return_type != Type::Int
+                        {
+                            self.error(
+                                *name,
+                                "route handler must have signature `(HttpRequest, HttpResponse) -> int`"
+                                    .to_owned(),
+                            );
+                            return None;
+                        }
+                    }
+                    ExprKind::StringLiteral { literal } => {
+                        let handler_name = self.text(*literal).to_owned();
+                        let handler_name = handler_name
+                            .strip_prefix('"')
+                            .and_then(|text| text.strip_suffix('"'))
+                            .unwrap_or("");
+                        let mut found = false;
+                        for (qualified, signature) in &self.functions {
+                            if qualified.rsplit("::").next() == Some(handler_name)
+                                && signature.parameters.len() == 2
+                                && signature.parameters[0] == Type::HttpRequest
+                                && signature.parameters[1] == Type::HttpResponse
+                                && signature.return_type == Type::Int
+                            {
+                                found = true;
+                                break;
+                            }
+                        }
+                        if !found {
+                            self.error(
+                                *literal,
+                                format!("unknown route handler `{handler_name}`"),
+                            );
+                            return None;
+                        }
+                        for (qualified, signature) in &self.functions {
+                            if qualified.rsplit("::").next() == Some(handler_name) {
+                                self.type_info
+                                    .symbols
+                                    .insert(arguments[3].span, SymbolId::Function(signature.id));
+                                break;
+                            }
+                        }
+                    }
+                    _ => {
+                        self.error(arguments[3].span, "route handler must be a named function".to_owned());
+                        return None;
+                    }
+                }
+                Type::Int
+            }
+            Builtin::HttpServe => {
+                self.require_arity(name, arguments, 3, "http_serve")?;
+                self.require_expr_type(&arguments[0], Type::HttpRouter, "HTTP router");
+                self.require_expr_type(&arguments[1], Type::String, "listen address");
+                self.require_expr_type(&arguments[2], Type::Int, "listen port");
+                Type::Int
+            }
+            _ => return None,
+        };
+        self.type_info.symbols.insert(name, SymbolId::Builtin(builtin));
+        Some(result)
+    }
+
+    fn require_arity(
+        &mut self,
+        name: Span,
+        arguments: &[Expr],
+        expected: usize,
+        builtin: &str,
+    ) -> Option<()> {
+        if arguments.len() == expected {
+            Some(())
+        } else {
+            for argument in arguments {
+                self.check_expression(argument);
+            }
+            self.error(
+                name,
+                format!("builtin `{builtin}` expects {expected} argument(s), found {}", arguments.len()),
+            );
+            None
+        }
+    }
+
+    fn require_expr_type(&mut self, expression: &Expr, expected: Type, context: &str) {
+        let actual = self.check_expression(expression);
+        self.require_type(actual, expected, expression.span, context);
     }
 
     fn check_task_builtin(
@@ -1487,7 +1856,10 @@ impl<'a> Checker<'a> {
                 .tasks
                 .get(id.0)
                 .is_some_and(|task| self.type_is_public(task.result)),
-            Type::Int | Type::Bool | Type::String => true,
+            Type::Int | Type::Bool | Type::String
+            | Type::Json | Type::Map | Type::Set
+            | Type::HttpRequest | Type::HttpResponse
+            | Type::HttpRouter | Type::HttpServer => true,
         }
     }
 
@@ -1577,6 +1949,28 @@ mod tests {
              fn main() -> int { let task = work(); let value = run(task); return value; }",
         )
         .expect("async task source should type-check");
+    }
+
+    #[test]
+    fn checks_backend_service_builtins_and_named_route_handler() {
+        check_source(
+            "fn hello(request: HttpRequest, response: HttpResponse) -> int {
+                http_response_status(response, 200);
+                http_response_body(response, \"ok\");
+                return 0;
+             }
+             fn main() -> int {
+                let router = http_router_new();
+                http_router_add(router, \"GET\", \"/\", hello);
+                let json = json_object();
+                json_object_set(json, \"ok\", json_bool(true));
+                let map = map_new();
+                map_set(map, \"status\", 200);
+                log(3, json_serialize(json));
+                return http_serve(router, \"127.0.0.1\", 8080);
+             }",
+        )
+        .expect("service source should type-check");
     }
 
     #[test]

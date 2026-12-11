@@ -51,16 +51,14 @@ work.
 
 - **Async**: `async fn`, `await`, `task<T>`, `spawn`, `run`, and `sleep` are
   implemented through typed task lowering and a single-thread cooperative C
-  scheduler. Scalar task results are supported; aggregate task returns remain
-  future work.
+  scheduler. Scalar and aggregate task results are supported.
 - **HTTP runtime**: A bounded POSIX HTTP/1.1 parser, request/response API,
   method-and-path router, and nonblocking IPv4 server are implemented in C.
-  Axle source syntax and named route-handler function references remain future
-  compiler integration.
+  Axle builtins expose routing, named handler functions, request access, and
+  response construction.
 - **Standard-library runtime**: C APIs for logging, JSON, string-keyed map/set
-  containers, and monotonic/unix time are implemented. Axle-level builtin
-  declarations and JSON/collection value types remain future compiler
-  integration.
+  containers, and monotonic/unix time are implemented and exposed to Axle
+  through typed builtins.
 
 ## Phase 5 — Toolchain and ecosystem
 

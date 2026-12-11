@@ -1097,6 +1097,8 @@ int axle_http_server_step(axle_http_server *server, int timeout_ms) {
     if (ready == 0) {
         return 0;
     }
+
+
     if ((descriptors[0].revents & POLLIN) != 0) {
         http_server_accept(server);
     }
@@ -1131,4 +1133,68 @@ int axle_http_server_step(axle_http_server *server, int timeout_ms) {
         }
     }
     return 0;
+}
+
+__attribute__((weak)) int axle_http_handler_0(const axle_http_request *r, axle_http_response *w, void *c) { (void)r;(void)w;(void)c;return -1; }
+__attribute__((weak)) int axle_http_handler_1(const axle_http_request *r, axle_http_response *w, void *c) { (void)r;(void)w;(void)c;return -1; }
+__attribute__((weak)) int axle_http_handler_2(const axle_http_request *r, axle_http_response *w, void *c) { (void)r;(void)w;(void)c;return -1; }
+__attribute__((weak)) int axle_http_handler_3(const axle_http_request *r, axle_http_response *w, void *c) { (void)r;(void)w;(void)c;return -1; }
+__attribute__((weak)) int axle_http_handler_4(const axle_http_request *r, axle_http_response *w, void *c) { (void)r;(void)w;(void)c;return -1; }
+__attribute__((weak)) int axle_http_handler_5(const axle_http_request *r, axle_http_response *w, void *c) { (void)r;(void)w;(void)c;return -1; }
+__attribute__((weak)) int axle_http_handler_6(const axle_http_request *r, axle_http_response *w, void *c) { (void)r;(void)w;(void)c;return -1; }
+__attribute__((weak)) int axle_http_handler_7(const axle_http_request *r, axle_http_response *w, void *c) { (void)r;(void)w;(void)c;return -1; }
+__attribute__((weak)) int axle_http_handler_8(const axle_http_request *r, axle_http_response *w, void *c) { (void)r;(void)w;(void)c;return -1; }
+__attribute__((weak)) int axle_http_handler_9(const axle_http_request *r, axle_http_response *w, void *c) { (void)r;(void)w;(void)c;return -1; }
+__attribute__((weak)) int axle_http_handler_10(const axle_http_request *r, axle_http_response *w, void *c) { (void)r;(void)w;(void)c;return -1; }
+__attribute__((weak)) int axle_http_handler_11(const axle_http_request *r, axle_http_response *w, void *c) { (void)r;(void)w;(void)c;return -1; }
+__attribute__((weak)) int axle_http_handler_12(const axle_http_request *r, axle_http_response *w, void *c) { (void)r;(void)w;(void)c;return -1; }
+__attribute__((weak)) int axle_http_handler_13(const axle_http_request *r, axle_http_response *w, void *c) { (void)r;(void)w;(void)c;return -1; }
+__attribute__((weak)) int axle_http_handler_14(const axle_http_request *r, axle_http_response *w, void *c) { (void)r;(void)w;(void)c;return -1; }
+__attribute__((weak)) int axle_http_handler_15(const axle_http_request *r, axle_http_response *w, void *c) { (void)r;(void)w;(void)c;return -1; }
+
+static axle_http_handler_fn axle_named_handler(uint64_t id) {
+        switch (id) {
+        case 0: return axle_http_handler_0;
+        case 1: return axle_http_handler_1;
+        case 2: return axle_http_handler_2;
+        case 3: return axle_http_handler_3;
+        case 4: return axle_http_handler_4;
+        case 5: return axle_http_handler_5;
+        case 6: return axle_http_handler_6;
+        case 7: return axle_http_handler_7;
+        case 8: return axle_http_handler_8;
+        case 9: return axle_http_handler_9;
+        case 10: return axle_http_handler_10;
+        case 11: return axle_http_handler_11;
+        case 12: return axle_http_handler_12;
+        case 13: return axle_http_handler_13;
+        case 14: return axle_http_handler_14;
+        case 15: return axle_http_handler_15;
+        default: return NULL;
+        }
+}
+
+int axle_http_router_add_named(axle_http_router *router, const char *method,
+                                   const char *path, uint64_t handler_id) {
+        axle_http_handler_fn handler = axle_named_handler(handler_id);
+        return handler == NULL ? -1
+                               : axle_http_router_add(router, method, path, handler, NULL);
+}
+
+int axle_http_server_run(axle_http_router *router, const char *address,
+                             uint64_t port) {
+        if (router == NULL || port > 65535U) {
+            return -1;
+        }
+        axle_http_server *server =
+            axle_http_server_create(router, address, (uint16_t)port, 128);
+        if (server == NULL) {
+            return -1;
+        }
+        for (;;) {
+            if (axle_http_server_step(server, 100) != 0) {
+                axle_http_server_destroy(server);
+                return -1;
+            }
+        }
 }

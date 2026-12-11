@@ -132,6 +132,24 @@ scheduling until the task completes and returns its result. `sleep(milliseconds)
 creates an asynchronous timer task. Tasks are allocated in the active arena and
 queued tasks owned by an arena are discarded when that arena is reset or
 destroyed.
+Async functions may return scalar or aggregate values. Aggregate task results
+are copied from task storage before the task result is consumed.
+
+## Backend service builtins
+
+`log(level, message)`, `time_monotonic_ms()`, `time_unix_ms()`, and
+`time_sleep_ms(milliseconds)` provide logging and time operations.
+
+Opaque `Json`, `Map`, and `Set` values support `json_parse`,
+`json_serialize`, JSON constructors and accessors, and string-keyed map/set
+operations. JSON and collection values are owned by the active runtime host;
+Axle does not expose an explicit free operation.
+
+HTTP values use `HttpRequest`, `HttpResponse`, `HttpRouter`, and `HttpServer`
+types. `http_router_new()`, `http_router_add(router, method, path, handler)`,
+and `http_serve(router, address, port)` build and run a bounded IPv4
+HTTP/1.1 server. The fourth route argument is a named function with signature
+`fn handler(request: HttpRequest, response: HttpResponse) -> int`.
 
 ## Basic type rules
 

@@ -1,6 +1,6 @@
 use axle_ir::{
     IrBinaryOperator, IrExpr, IrExprKind, IrFunction, IrProgram, IrStatement, IrStatementKind,
-    IrUnaryOperator, TaskBuiltin,
+    IrUnaryOperator, ServiceBuiltin, TaskBuiltin,
 };
 use axle_parser::Span;
 use axle_types::{ArrayId, FunctionId, LocalId, StructId, TaskId, Type, VectorId};
@@ -199,6 +199,13 @@ pub enum InstructionKind {
     Await {
         result: ValueId,
         task: ValueId,
+        ty: Type,
+    },
+    ServiceBuiltin {
+        result: ValueId,
+        builtin: ServiceBuiltin,
+        arguments: Vec<ValueId>,
+        handler: Option<FunctionId>,
         ty: Type,
     },
     StoreIndex {
@@ -729,6 +736,28 @@ impl FunctionBuilder {
                 let continuation = self.create_block(expression.span);
                 self.terminate(Terminator::Goto(continuation), expression.span)?;
                 self.set_current(continuation)?;
+                Ok(result)
+            }
+            IrExprKind::ServiceBuiltin {
+                builtin,
+                arguments,
+                handler,
+            } => {
+                let arguments = arguments
+                    .iter()
+                    .map(|argument| self.lower_expression(argument))
+                    .collect::<Result<_, _>>()?;
+                let result = self.fresh_value();
+                self.emit(
+                    InstructionKind::ServiceBuiltin {
+                        result,
+                        builtin: *builtin,
+                        arguments,
+                        handler: *handler,
+                        ty: expression.ty,
+                    },
+                    expression.span,
+                )?;
                 Ok(result)
             }
             IrExprKind::VectorLiteral {

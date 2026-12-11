@@ -178,6 +178,11 @@ pub enum IrExprKind {
     Await {
         task: Box<IrExpr>,
     },
+    ServiceBuiltin {
+        builtin: ServiceBuiltin,
+        arguments: Vec<IrExpr>,
+        handler: Option<FunctionId>,
+    },
     Call {
         function: FunctionId,
         arguments: Vec<IrExpr>,
@@ -204,6 +209,45 @@ pub enum TaskBuiltin {
     Spawn,
     Run,
     Sleep,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServiceBuiltin {
+    Log,
+    TimeMonotonic,
+    TimeUnix,
+    TimeSleep,
+    JsonParse,
+    JsonSerialize,
+    JsonObject,
+    JsonArray,
+    JsonString,
+    JsonNumber,
+    JsonBool,
+    JsonObjectSet,
+    JsonObjectGet,
+    JsonArrayAppend,
+    JsonArrayGet,
+    MapNew,
+    MapSet,
+    MapGet,
+    MapRemove,
+    MapSize,
+    SetNew,
+    SetAdd,
+    SetContains,
+    SetRemove,
+    SetSize,
+    HttpRouterNew,
+    HttpRouterAdd,
+    HttpServe,
+    HttpRequestMethod,
+    HttpRequestPath,
+    HttpRequestBody,
+    HttpRequestHeader,
+    HttpResponseStatus,
+    HttpResponseBody,
+    HttpResponseHeader,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -552,6 +596,105 @@ fn lower_expression(expression: &Expr, type_info: &TypeInfo) -> Result<IrExpr, L
                 IrExprKind::TaskBuiltin {
                     builtin,
                     argument: Box::new(lower_expression(&arguments[0], type_info)?),
+                }
+            } else if matches!(
+                type_info.symbols.get(name),
+                Some(SymbolId::Builtin(
+                    Builtin::Log
+                    | Builtin::TimeMonotonic
+                    | Builtin::TimeUnix
+                    | Builtin::TimeSleep
+                    | Builtin::JsonParse
+                    | Builtin::JsonSerialize
+                    | Builtin::JsonObject
+                    | Builtin::JsonArray
+                    | Builtin::JsonString
+                    | Builtin::JsonNumber
+                    | Builtin::JsonBool
+                    | Builtin::JsonObjectSet
+                    | Builtin::JsonObjectGet
+                    | Builtin::JsonArrayAppend
+                    | Builtin::JsonArrayGet
+                    | Builtin::MapNew
+                    | Builtin::MapSet
+                    | Builtin::MapGet
+                    | Builtin::MapRemove
+                    | Builtin::MapSize
+                    | Builtin::SetNew
+                    | Builtin::SetAdd
+                    | Builtin::SetContains
+                    | Builtin::SetRemove
+                    | Builtin::SetSize
+                    | Builtin::HttpRouterNew
+                    | Builtin::HttpRouterAdd
+                    | Builtin::HttpServe
+                    | Builtin::HttpRequestMethod
+                    | Builtin::HttpRequestPath
+                    | Builtin::HttpRequestBody
+                    | Builtin::HttpRequestHeader
+                    | Builtin::HttpResponseStatus
+                    | Builtin::HttpResponseBody
+                    | Builtin::HttpResponseHeader
+                ))
+            ) {
+                let builtin = match type_info.symbols.get(name) {
+                    Some(SymbolId::Builtin(Builtin::Log)) => ServiceBuiltin::Log,
+                    Some(SymbolId::Builtin(Builtin::TimeMonotonic)) => ServiceBuiltin::TimeMonotonic,
+                    Some(SymbolId::Builtin(Builtin::TimeUnix)) => ServiceBuiltin::TimeUnix,
+                    Some(SymbolId::Builtin(Builtin::TimeSleep)) => ServiceBuiltin::TimeSleep,
+                    Some(SymbolId::Builtin(Builtin::JsonParse)) => ServiceBuiltin::JsonParse,
+                    Some(SymbolId::Builtin(Builtin::JsonSerialize)) => ServiceBuiltin::JsonSerialize,
+                    Some(SymbolId::Builtin(Builtin::JsonObject)) => ServiceBuiltin::JsonObject,
+                    Some(SymbolId::Builtin(Builtin::JsonArray)) => ServiceBuiltin::JsonArray,
+                    Some(SymbolId::Builtin(Builtin::JsonString)) => ServiceBuiltin::JsonString,
+                    Some(SymbolId::Builtin(Builtin::JsonNumber)) => ServiceBuiltin::JsonNumber,
+                    Some(SymbolId::Builtin(Builtin::JsonBool)) => ServiceBuiltin::JsonBool,
+                    Some(SymbolId::Builtin(Builtin::JsonObjectSet)) => ServiceBuiltin::JsonObjectSet,
+                    Some(SymbolId::Builtin(Builtin::JsonObjectGet)) => ServiceBuiltin::JsonObjectGet,
+                    Some(SymbolId::Builtin(Builtin::JsonArrayAppend)) => ServiceBuiltin::JsonArrayAppend,
+                    Some(SymbolId::Builtin(Builtin::JsonArrayGet)) => ServiceBuiltin::JsonArrayGet,
+                    Some(SymbolId::Builtin(Builtin::MapNew)) => ServiceBuiltin::MapNew,
+                    Some(SymbolId::Builtin(Builtin::MapSet)) => ServiceBuiltin::MapSet,
+                    Some(SymbolId::Builtin(Builtin::MapGet)) => ServiceBuiltin::MapGet,
+                    Some(SymbolId::Builtin(Builtin::MapRemove)) => ServiceBuiltin::MapRemove,
+                    Some(SymbolId::Builtin(Builtin::MapSize)) => ServiceBuiltin::MapSize,
+                    Some(SymbolId::Builtin(Builtin::SetNew)) => ServiceBuiltin::SetNew,
+                    Some(SymbolId::Builtin(Builtin::SetAdd)) => ServiceBuiltin::SetAdd,
+                    Some(SymbolId::Builtin(Builtin::SetContains)) => ServiceBuiltin::SetContains,
+                    Some(SymbolId::Builtin(Builtin::SetRemove)) => ServiceBuiltin::SetRemove,
+                    Some(SymbolId::Builtin(Builtin::SetSize)) => ServiceBuiltin::SetSize,
+                    Some(SymbolId::Builtin(Builtin::HttpRouterNew)) => ServiceBuiltin::HttpRouterNew,
+                    Some(SymbolId::Builtin(Builtin::HttpRouterAdd)) => ServiceBuiltin::HttpRouterAdd,
+                    Some(SymbolId::Builtin(Builtin::HttpServe)) => ServiceBuiltin::HttpServe,
+                    Some(SymbolId::Builtin(Builtin::HttpRequestMethod)) => ServiceBuiltin::HttpRequestMethod,
+                    Some(SymbolId::Builtin(Builtin::HttpRequestPath)) => ServiceBuiltin::HttpRequestPath,
+                    Some(SymbolId::Builtin(Builtin::HttpRequestBody)) => ServiceBuiltin::HttpRequestBody,
+                    Some(SymbolId::Builtin(Builtin::HttpRequestHeader)) => ServiceBuiltin::HttpRequestHeader,
+                    Some(SymbolId::Builtin(Builtin::HttpResponseStatus)) => ServiceBuiltin::HttpResponseStatus,
+                    Some(SymbolId::Builtin(Builtin::HttpResponseBody)) => ServiceBuiltin::HttpResponseBody,
+                    Some(SymbolId::Builtin(Builtin::HttpResponseHeader)) => ServiceBuiltin::HttpResponseHeader,
+                    _ => unreachable!(),
+                };
+                let handler = if builtin == ServiceBuiltin::HttpRouterAdd {
+                    let span = arguments[3].span;
+                    match type_info.symbols.get(&span) {
+                        Some(SymbolId::Function(id)) => Some(*id),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                let arguments = arguments
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, _)| builtin != ServiceBuiltin::HttpRouterAdd || *index != 3)
+                    .map(|(_, argument)| argument)
+                    .map(|argument| lower_expression(argument, type_info))
+                    .collect::<Result<_, _>>()?;
+                IrExprKind::ServiceBuiltin {
+                    builtin,
+                    arguments,
+                    handler,
                 }
             } else {
                 IrExprKind::Call {
