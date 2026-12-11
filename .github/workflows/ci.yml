@@ -22,7 +22,7 @@ jobs:
         working-directory: axle-compiler
       - name: Runtime arena tests
         run: |
-          cc -std=c11 -Wall -Wextra -Werror runtime/axle_runtime.c runtime/axle_runtime_test.c -o /tmp/axle-runtime-test
+          cc -std=c11 -Wall -Wextra -Werror runtime/axle_runtime.c runtime/axle_stdlib.c runtime/axle_http.c runtime/axle_runtime_test.c -o /tmp/axle-runtime-test
           /tmp/axle-runtime-test
         working-directory: axle-compiler
       - name: HTTP and stdlib runtime tests
