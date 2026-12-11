@@ -1,24 +1,29 @@
 //! Backend-independent CFG optimizations.
 //!
-//! The first pass is deliberately small: it folds integer and boolean
-//! constants and removes basic blocks that can no longer be reached. Because
-//! Axle's CFG keeps locals in memory slots, folding only needs to reason about
-//! temporary values (`ValueId`), which are defined exactly once. That keeps
-//! the pass free of dataflow frameworks and easy to test.
+//! The pass runs a small pipeline to a fixed point: constant folding, local
+//! constant propagation, branch folding, unreachable-block removal, dead-store
+//! elimination, and dead-value elimination. Every stage is backend independent
+//! and operates on the CFG directly.
 //!
 //! What the pass does today:
 //!
 //! * folds `Unary` and `Binary` instructions whose operands are known
 //!   constants (arithmetic and comparisons),
 //! * folds `Phi` instructions whose incoming values are all the same constant,
+//! * propagates a constant into every load of a local that is written exactly
+//!   once (and is not a parameter); the language's definite-assignment rule
+//!   guarantees that the single write dominates all of its loads,
 //! * turns a `Branch` with a constant condition into a `Goto`,
 //! * removes unreachable basic blocks, renumbering the survivors so codegen
 //!   still sees contiguous block IDs with the entry at block zero,
 //! * prunes `Phi` inputs that came from removed blocks and replaces a phi that
-//!   collapses to one input with a rename of its result.
+//!   collapses to one input with a rename of its result,
+//! * removes `StoreLocal` instructions whose value is never read (tracked with
+//!   a backward liveness analysis),
+//! * removes pure instructions whose result is never used.
 //!
-//! Dead-store elimination, local constant propagation, and branch-specific
-//! cleanup are intentionally left for later passes.
+//! General loop cleanup and cross-block dataflow for locals that are written
+//! more than once are intentionally left for later passes.
 
 use axle_cfg::{
     BasicBlock, BlockId, CfgFunction, CfgProgram, Constant, Instruction, InstructionKind,
@@ -26,20 +31,26 @@ use axle_cfg::{
 };
 use axle_ir::IrBinaryOperator;
 use axle_parser::Span;
-use axle_types::Type;
-use std::collections::HashMap;
+use axle_types::{LocalId, Type};
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct OptimizeStats {
     /// Number of `Unary`/`Binary`/`Phi` instructions replaced by a constant.
     pub folded_constants: usize,
+    /// Number of `LoadLocal` instructions replaced by a known constant.
+    pub propagated_locals: usize,
     /// Number of `Branch` terminators replaced by a `Goto`.
     pub folded_branches: usize,
     /// Number of basic blocks removed because they were unreachable.
     pub removed_blocks: usize,
     /// Number of `Phi` instructions replaced by a value rename.
     pub removed_phis: usize,
+    /// Number of `StoreLocal` instructions removed because they were never read.
+    pub removed_dead_stores: usize,
+    /// Number of unused pure instructions removed.
+    pub removed_dead_values: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,58 +95,62 @@ fn optimize_function(
     source: &str,
     stats: &mut OptimizeStats,
 ) -> Result<CfgFunction, OptimizeError> {
-    let mut blocks = function.blocks.clone();
-    let mut constants: HashMap<ValueId, Constant> = HashMap::new();
+    let mut current = function.clone();
 
-    // Gather every literal first so folding does not depend on the order in
-    // which basic blocks happen to be stored.
-    for block in &blocks {
-        for instruction in &block.instructions {
-            if let InstructionKind::Constant { result, value, .. } = &instruction.kind {
-                constants.insert(*result, *value);
+    // Each stage only removes or simplifies code, so the pipeline reaches a
+    // fixed point. Iterating lets one stage unlock another: folding can expose a
+    // constant branch, and propagation can expose a dead store, and so on.
+    loop {
+        let mut changed = false;
+        changed |= fold_instructions(&mut current, source, stats);
+        changed |= fold_branches(&mut current, source, stats)?;
+        changed |= prune_unreachable_blocks(&mut current, source, stats)?;
+        changed |= propagate_single_store_locals(&mut current, stats);
+        changed |= eliminate_dead_stores(&mut current, stats);
+        changed |= eliminate_dead_values(&mut current, stats);
+
+        if !changed {
+            break;
+        }
+    }
+
+    Ok(current)
+}
+
+fn collect_value_constants(function: &CfgFunction) -> HashMap<ValueId, Constant> {
+    function
+        .blocks
+        .iter()
+        .flat_map(|block| &block.instructions)
+        .filter_map(|instruction| match &instruction.kind {
+            InstructionKind::Constant { result, value, .. } => Some((*result, *value)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn fold_instructions(function: &mut CfgFunction, source: &str, stats: &mut OptimizeStats) -> bool {
+    let mut changed = false;
+
+    // Run to a fixed point so a fold can feed the next one even when the CFG
+    // order does not match value-definition order (for example, around loops).
+    loop {
+        let mut constants = collect_value_constants(function);
+        let mut folded_this_round = false;
+
+        for block in &mut function.blocks {
+            for instruction in &mut block.instructions {
+                folded_this_round |= fold_instruction(instruction, source, &mut constants, stats);
             }
         }
-    }
 
-    for block in &mut blocks {
-        for instruction in &mut block.instructions {
-            fold_instruction(instruction, source, &mut constants, stats);
+        if !folded_this_round {
+            break;
         }
+        changed = true;
     }
 
-    for block in &mut blocks {
-        fold_branch(block, source, &constants, stats)?;
-    }
-
-    let reachable = reachable_blocks(function.entry, &blocks)?;
-    let removed = reachable.iter().filter(|reachable| !**reachable).count();
-    if removed == 0 {
-        return Ok(CfgFunction {
-            blocks,
-            ..function.clone()
-        });
-    }
-
-    stats.removed_blocks += removed;
-    let (blocks, entry) = remove_unreachable_blocks(
-        &reachable,
-        blocks,
-        function.entry,
-        source,
-        &mut constants,
-        stats,
-    )?;
-
-    Ok(CfgFunction {
-        id: function.id,
-        name: function.name,
-        parameters: function.parameters.clone(),
-        locals: function.locals.clone(),
-        return_type: function.return_type,
-        entry,
-        blocks,
-        span: function.span,
-    })
+    changed
 }
 
 fn fold_instruction(
@@ -143,7 +158,7 @@ fn fold_instruction(
     source: &str,
     constants: &mut HashMap<ValueId, Constant>,
     stats: &mut OptimizeStats,
-) {
+) -> bool {
     match instruction.kind.clone() {
         InstructionKind::Unary {
             result,
@@ -155,6 +170,7 @@ fn fold_instruction(
                 constants.insert(result, value);
                 instruction.kind = InstructionKind::Constant { result, ty, value };
                 stats.folded_constants += 1;
+                return true;
             }
         }
         InstructionKind::Binary {
@@ -168,6 +184,7 @@ fn fold_instruction(
                 constants.insert(result, value);
                 instruction.kind = InstructionKind::Constant { result, ty, value };
                 stats.folded_constants += 1;
+                return true;
             }
         }
         InstructionKind::Phi {
@@ -179,6 +196,7 @@ fn fold_instruction(
                 constants.insert(result, value);
                 instruction.kind = InstructionKind::Constant { result, ty, value };
                 stats.folded_constants += 1;
+                return true;
             }
         }
         InstructionKind::Constant { .. }
@@ -187,6 +205,21 @@ fn fold_instruction(
         | InstructionKind::Call { .. }
         | InstructionKind::Print { .. } => {}
     }
+
+    false
+}
+
+fn fold_branches(
+    function: &mut CfgFunction,
+    source: &str,
+    stats: &mut OptimizeStats,
+) -> Result<bool, OptimizeError> {
+    let constants = collect_value_constants(function);
+    let mut changed = false;
+    for block in &mut function.blocks {
+        changed |= fold_branch(block, source, &constants, stats)?;
+    }
+    Ok(changed)
 }
 
 fn fold_branch(
@@ -194,28 +227,316 @@ fn fold_branch(
     source: &str,
     constants: &HashMap<ValueId, Constant>,
     stats: &mut OptimizeStats,
-) -> Result<(), OptimizeError> {
+) -> Result<bool, OptimizeError> {
     let (condition, then_block, else_block) = match &block.terminator {
         Terminator::Branch {
             condition,
             then_block,
             else_block,
         } => (*condition, *then_block, *else_block),
-        _ => return Ok(()),
+        _ => return Ok(false),
     };
 
     match value_constant(constants, condition, source) {
         Some(ConstVal::Bool(value)) => {
             block.terminator = Terminator::Goto(if value { then_block } else { else_block });
             stats.folded_branches += 1;
-            Ok(())
+            Ok(true)
         }
         Some(ConstVal::Int(_)) => Err(OptimizeError {
             span: block.span,
             message: "branch condition folded to a non-bool constant",
         }),
-        None => Ok(()),
+        None => Ok(false),
     }
+}
+
+fn prune_unreachable_blocks(
+    function: &mut CfgFunction,
+    source: &str,
+    stats: &mut OptimizeStats,
+) -> Result<bool, OptimizeError> {
+    let reachable = reachable_blocks(function.entry, &function.blocks)?;
+    let removed = reachable.iter().filter(|reachable| !**reachable).count();
+    if removed == 0 {
+        return Ok(false);
+    }
+
+    stats.removed_blocks += removed;
+    let mut constants = collect_value_constants(function);
+    let blocks = std::mem::take(&mut function.blocks);
+    let (blocks, entry) = remove_unreachable_blocks(
+        &reachable,
+        blocks,
+        function.entry,
+        source,
+        &mut constants,
+        stats,
+    )?;
+    function.blocks = blocks;
+    function.entry = entry;
+    Ok(true)
+}
+
+/// Replaces every load of a local that is written exactly once with the
+/// constant that was written. The type checker guarantees a local cannot be
+/// read before its `let`, so a single write dominates all of its loads; this
+/// makes the rewrite valid regardless of where the write sits in the CFG.
+///
+/// Parameters are excluded because their initial value is supplied by the
+/// caller rather than by a `StoreLocal`.
+fn propagate_single_store_locals(function: &mut CfgFunction, stats: &mut OptimizeStats) -> bool {
+    let parameter_locals: HashSet<LocalId> = function
+        .parameters
+        .iter()
+        .map(|parameter| parameter.local)
+        .collect();
+
+    let mut store_counts: HashMap<LocalId, usize> = HashMap::new();
+    for block in &function.blocks {
+        for instruction in &block.instructions {
+            if let InstructionKind::StoreLocal { local, .. } = &instruction.kind {
+                *store_counts.entry(*local).or_default() += 1;
+            }
+        }
+    }
+
+    let constants = collect_value_constants(function);
+    let mut propagatable: HashMap<LocalId, Constant> = HashMap::new();
+    for block in &function.blocks {
+        for instruction in &block.instructions {
+            let InstructionKind::StoreLocal { local, value } = &instruction.kind else {
+                continue;
+            };
+            if parameter_locals.contains(local) {
+                continue;
+            }
+            if store_counts.get(local).copied().unwrap_or(0) != 1 {
+                continue;
+            }
+            if let Some(constant) = constants.get(value) {
+                propagatable.insert(*local, *constant);
+            }
+        }
+    }
+
+    if propagatable.is_empty() {
+        return false;
+    }
+
+    let mut changed = false;
+    for block in &mut function.blocks {
+        for instruction in &mut block.instructions {
+            let InstructionKind::LoadLocal { result, local, ty } = &instruction.kind else {
+                continue;
+            };
+            let (result, local, ty) = (*result, *local, *ty);
+            let Some(constant) = propagatable.get(&local).copied() else {
+                continue;
+            };
+            if !constant_matches_type(&constant, ty) {
+                continue;
+            }
+
+            instruction.kind = InstructionKind::Constant {
+                result,
+                ty,
+                value: constant,
+            };
+            stats.propagated_locals += 1;
+            changed = true;
+        }
+    }
+
+    changed
+}
+
+fn constant_matches_type(constant: &Constant, ty: Type) -> bool {
+    matches!(
+        (constant, ty),
+        (
+            Constant::IntegerLiteral(_) | Constant::Integer(_),
+            Type::Int
+        ) | (Constant::Bool(_), Type::Bool)
+            | (Constant::StringLiteral(_), Type::String)
+    )
+}
+
+/// Removes stores whose value is never read on any path. Liveness is a backward
+/// may-analysis over locals: a store to `x` is dead when `x` is not live just
+/// after the store, meaning every path overwrites `x` before reading it.
+fn eliminate_dead_stores(function: &mut CfgFunction, stats: &mut OptimizeStats) -> bool {
+    let block_count = function.blocks.len();
+    if block_count == 0 {
+        return false;
+    }
+
+    let mut successors: Vec<Vec<BlockId>> = vec![Vec::new(); block_count];
+    for block in &function.blocks {
+        match &block.terminator {
+            Terminator::Goto(target) => successors[block.id.0].push(*target),
+            Terminator::Branch {
+                then_block,
+                else_block,
+                ..
+            } => {
+                successors[block.id.0].push(*then_block);
+                successors[block.id.0].push(*else_block);
+            }
+            Terminator::Return(_) | Terminator::Unreachable => {}
+        }
+    }
+
+    let mut live_in: Vec<HashSet<LocalId>> = vec![HashSet::new(); block_count];
+    let mut live_out: Vec<HashSet<LocalId>> = vec![HashSet::new(); block_count];
+
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for index in (0..block_count).rev() {
+            let mut out: HashSet<LocalId> = HashSet::new();
+            for successor in &successors[index] {
+                out.extend(live_in[successor.0].iter().copied());
+            }
+
+            let mut live = out.clone();
+            for instruction in function.blocks[index].instructions.iter().rev() {
+                match &instruction.kind {
+                    InstructionKind::LoadLocal { local, .. } => {
+                        live.insert(*local);
+                    }
+                    InstructionKind::StoreLocal { local, .. } => {
+                        live.remove(local);
+                    }
+                    _ => {}
+                }
+            }
+
+            if live_in[index] != live || live_out[index] != out {
+                live_in[index] = live;
+                live_out[index] = out;
+                changed = true;
+            }
+        }
+    }
+
+    let mut dead: Vec<Vec<usize>> = vec![Vec::new(); block_count];
+    let mut removed = 0;
+    for index in 0..block_count {
+        let mut live = live_out[index].clone();
+        for (instruction_index, instruction) in
+            function.blocks[index].instructions.iter().enumerate().rev()
+        {
+            match &instruction.kind {
+                InstructionKind::LoadLocal { local, .. } => {
+                    live.insert(*local);
+                }
+                InstructionKind::StoreLocal { local, .. } => {
+                    if live.contains(local) {
+                        // This store is read before being overwritten, and it
+                        // kills any earlier store of the same local.
+                        live.remove(local);
+                    } else {
+                        dead[index].push(instruction_index);
+                        removed += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    if removed == 0 {
+        return false;
+    }
+
+    for (block, indices) in function.blocks.iter_mut().zip(dead) {
+        for index in indices {
+            block.instructions.remove(index);
+        }
+    }
+    stats.removed_dead_stores += removed;
+    true
+}
+
+/// Removes pure instructions whose result is never used. Calls and prints are
+/// kept because they can have observable effects.
+fn eliminate_dead_values(function: &mut CfgFunction, stats: &mut OptimizeStats) -> bool {
+    let mut changed = false;
+
+    loop {
+        let used = collect_used_values(function);
+        let mut removed_this_round = 0;
+
+        for block in &mut function.blocks {
+            let before = block.instructions.len();
+            block.instructions.retain(|instruction| {
+                let result = match &instruction.kind {
+                    InstructionKind::Constant { result, .. }
+                    | InstructionKind::LoadLocal { result, .. }
+                    | InstructionKind::Unary { result, .. }
+                    | InstructionKind::Binary { result, .. }
+                    | InstructionKind::Phi { result, .. } => Some(*result),
+                    InstructionKind::StoreLocal { .. }
+                    | InstructionKind::Call { .. }
+                    | InstructionKind::Print { .. } => None,
+                };
+                result.is_none_or(|result| used.contains(&result))
+            });
+            removed_this_round += before - block.instructions.len();
+        }
+
+        if removed_this_round == 0 {
+            break;
+        }
+        stats.removed_dead_values += removed_this_round;
+        changed = true;
+    }
+
+    changed
+}
+
+fn collect_used_values(function: &CfgFunction) -> HashSet<ValueId> {
+    let mut used = HashSet::new();
+
+    for block in &function.blocks {
+        for instruction in &block.instructions {
+            match &instruction.kind {
+                InstructionKind::Unary { operand, .. } => {
+                    used.insert(*operand);
+                }
+                InstructionKind::Binary { left, right, .. } => {
+                    used.insert(*left);
+                    used.insert(*right);
+                }
+                InstructionKind::Call { arguments, .. } => {
+                    used.extend(arguments.iter().copied());
+                }
+                InstructionKind::StoreLocal { value, .. } => {
+                    used.insert(*value);
+                }
+                InstructionKind::Print { value } => {
+                    used.insert(*value);
+                }
+                InstructionKind::Phi { incoming, .. } => {
+                    used.extend(incoming.iter().map(|(_, value)| *value));
+                }
+                InstructionKind::Constant { .. } | InstructionKind::LoadLocal { .. } => {}
+            }
+        }
+
+        match &block.terminator {
+            Terminator::Branch { condition, .. } => {
+                used.insert(*condition);
+            }
+            Terminator::Return(value) => {
+                used.insert(*value);
+            }
+            Terminator::Goto(_) | Terminator::Unreachable => {}
+        }
+    }
+
+    used
 }
 
 fn reachable_blocks(entry: BlockId, blocks: &[BasicBlock]) -> Result<Vec<bool>, OptimizeError> {
@@ -798,9 +1119,155 @@ mod tests {
     fn leaves_a_program_with_no_dead_code_unchanged() {
         let (program, stats) = optimize_source("fn main(value: int) -> int { return value + 1; }");
         assert_eq!(stats.folded_constants, 0);
+        assert_eq!(stats.propagated_locals, 0);
         assert_eq!(stats.folded_branches, 0);
         assert_eq!(stats.removed_blocks, 0);
         assert_eq!(stats.removed_phis, 0);
+        assert_eq!(stats.removed_dead_stores, 0);
+        assert_eq!(stats.removed_dead_values, 0);
         assert_eq!(program.functions[0].blocks.len(), 1);
+    }
+
+    #[test]
+    fn propagates_a_single_store_local_into_its_load() {
+        let (program, stats) = optimize_source("fn main() -> int { let x = 2 + 3; return x; }");
+        assert!(stats.propagated_locals >= 1);
+        assert_eq!(
+            instruction_count(&program, |kind| matches!(
+                kind,
+                InstructionKind::LoadLocal { .. }
+            )),
+            0
+        );
+        assert_eq!(
+            instruction_count(&program, |kind| matches!(
+                kind,
+                InstructionKind::StoreLocal { .. }
+            )),
+            0
+        );
+        assert_eq!(
+            value_is_constant(&program, returned_value(&program)),
+            Some(Constant::Integer(5))
+        );
+    }
+
+    #[test]
+    fn propagates_constants_through_a_chain_of_locals() {
+        let source = "fn main() -> int { let a = 2; let b = a * 3; let c = b + 1; return c; }";
+        let (program, stats) = optimize_source(source);
+
+        assert!(stats.propagated_locals >= 3);
+        assert_eq!(
+            instruction_count(&program, |kind| matches!(
+                kind,
+                InstructionKind::Binary { .. }
+            )),
+            0
+        );
+        assert_eq!(
+            instruction_count(&program, |kind| matches!(
+                kind,
+                InstructionKind::LoadLocal { .. } | InstructionKind::StoreLocal { .. }
+            )),
+            0
+        );
+        assert_eq!(
+            value_is_constant(&program, returned_value(&program)),
+            Some(Constant::Integer(7))
+        );
+    }
+
+    #[test]
+    fn propagates_a_local_into_a_branch_condition() {
+        let source = "fn main() -> int {
+            let flag = true;
+            if (flag) { return 1; } else { return 2; }
+        }";
+        let (program, stats) = optimize_source(source);
+
+        assert!(stats.folded_branches >= 1);
+        assert!(stats.removed_blocks >= 1);
+        assert!(!program.functions[0]
+            .blocks
+            .iter()
+            .any(|block| matches!(block.terminator, Terminator::Branch { .. })));
+        assert_eq!(
+            program.functions[0]
+                .blocks
+                .iter()
+                .filter(|block| matches!(block.terminator, Terminator::Return(_)))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn removes_a_store_that_is_overwritten_before_any_load() {
+        let (program, stats) =
+            optimize_source("fn main() -> int { let x = 1; x = 2 + 3; return x; }");
+        assert!(stats.removed_dead_stores >= 1);
+        assert_eq!(
+            instruction_count(&program, |kind| matches!(
+                kind,
+                InstructionKind::StoreLocal { .. }
+            )),
+            0
+        );
+        assert_eq!(
+            value_is_constant(&program, returned_value(&program)),
+            Some(Constant::Integer(5))
+        );
+    }
+
+    #[test]
+    fn removes_stores_to_locals_that_are_never_read() {
+        let (program, stats) = optimize_source("fn main() -> int { let unused = 42; return 0; }");
+        assert!(stats.removed_dead_stores >= 1);
+        assert!(stats.removed_dead_values >= 1);
+        assert_eq!(
+            instruction_count(&program, |kind| matches!(
+                kind,
+                InstructionKind::StoreLocal { .. }
+            )),
+            0
+        );
+    }
+
+    #[test]
+    fn does_not_propagate_parameters_or_reassigned_locals() {
+        let (_, stats) = optimize_source(
+            "fn main(input: int) -> int { let fixed = 1; fixed = input; return fixed + input; }",
+        );
+        assert_eq!(stats.propagated_locals, 0);
+    }
+
+    #[test]
+    fn propagates_string_literal_locals() {
+        let (program, stats) = optimize_source(
+            "fn main() -> int { let greeting = \"hi\"; print(greeting); return 0; }",
+        );
+        assert!(stats.propagated_locals >= 1);
+        assert_eq!(
+            instruction_count(&program, |kind| matches!(
+                kind,
+                InstructionKind::LoadLocal { .. }
+            )),
+            0
+        );
+    }
+
+    #[test]
+    fn does_not_propagate_a_local_that_changes_inside_a_loop() {
+        let (program, stats) = optimize_source(
+            "fn main() -> int { let n = 3; while (n > 0) { n = n - 1; } return n; }",
+        );
+        assert_eq!(stats.propagated_locals, 0);
+        assert!(
+            instruction_count(&program, |kind| matches!(
+                kind,
+                InstructionKind::LoadLocal { .. }
+            )) > 0
+        );
     }
 }

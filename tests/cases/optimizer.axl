@@ -1,0 +1,18 @@
+fn main() -> int {
+    let a = 2 + 3;
+    let b = a * 4;
+    let unused = 99;
+    print(b);
+
+    let counter = 1;
+    counter = counter + 10;
+    print(counter);
+
+    let flag = true;
+    if (flag) {
+        print("propagated");
+    } else {
+        print("unreachable");
+    }
+    return 0;
+}

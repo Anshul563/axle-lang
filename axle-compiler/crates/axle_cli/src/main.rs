@@ -116,11 +116,14 @@ fn opt_file(path: &str) -> ExitCode {
         Ok(optimized) => {
             println!("{:#?}", optimized.program);
             eprintln!(
-                "axle: folded {} constant(s), folded {} branch(es), removed {} block(s), removed {} phi(s)",
+                "axle: folded {} constant(s), propagated {} local load(s), folded {} branch(es), removed {} block(s), {} phi(s), {} dead store(s), {} dead value(s)",
                 optimized.stats.folded_constants,
+                optimized.stats.propagated_locals,
                 optimized.stats.folded_branches,
                 optimized.stats.removed_blocks,
                 optimized.stats.removed_phis,
+                optimized.stats.removed_dead_stores,
+                optimized.stats.removed_dead_values,
             );
             ExitCode::SUCCESS
         }

@@ -8,10 +8,11 @@ can be freed together after a response is sent.
 ## Status
 
 Axle is an early prototype. The lexer, parser, type checker, structured IR,
-control-flow graph lowering, and a first CFG optimizer (constant folding and
-unreachable-block removal) are present. The CLI can emit QBE IL, build native
-executables for 64-bit Linux (amd64 SysV), and run the language test suite.
-The language definition lives in [`docs/spec.md`](docs/spec.md).
+control-flow graph lowering, and a CFG optimizer are present. The optimizer
+folds constants, propagates constant locals, removes unreachable blocks and
+dead stores, and eliminates unused values. The CLI can emit QBE IL, build
+native executables for 64-bit Linux (amd64 SysV), and run the language test
+suite. The language definition lives in [`docs/spec.md`](docs/spec.md).
 
 ## Repository layout
 
@@ -50,8 +51,9 @@ using the source filename stem.
 pipeline, and compares the native program's standard output and exit code with
 `<name>.stdout` and `<name>.exit`. If QBE is not installed it still runs every
 compiler stage and reports the case as `ok (static only)`. The optimizer
-(`axle opt`) folds integer and boolean constants and removes unreachable basic
-blocks before code generation.
+(`axle opt`) folds constants, propagates constant locals, folds constant
+branches, removes unreachable blocks, and eliminates dead stores and unused
+values before code generation.
 
 The underlying toolchain can also be invoked directly:
 

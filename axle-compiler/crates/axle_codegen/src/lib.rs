@@ -875,4 +875,19 @@ mod tests {
         assert!(!output.contains(" =l add "));
         assert!(!output.contains(" =l mul "));
     }
+
+    #[test]
+    fn emits_propagated_local_constants_after_optimization() {
+        let source = "fn main() -> int { let a = 2; let b = a * 3; return b; }";
+        let program = parse(source).expect("source should parse");
+        let type_info = check(&program, source).expect("source should type-check");
+        let ir = lower_ir(&program, &type_info).expect("source should lower to typed IR");
+        let cfg = lower_cfg(&ir).expect("typed IR should lower to CFG");
+        let optimized = axle_opt::optimize(&cfg, source).expect("CFG should optimize");
+        let output = emit_qbe(&optimized.program, source).expect("optimized CFG should emit QBE");
+
+        assert!(output.contains("copy 6"));
+        assert!(!output.contains("loadl %slot"));
+        assert!(!output.contains("storel"));
+    }
 }
