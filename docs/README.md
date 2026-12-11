@@ -12,3 +12,8 @@ slug, title, section, and summary in `web/lib/docs.ts`, and linking it from the
 relevant guides. The docs route statically renders every registered page.
 Keep examples and version/platform claims aligned with the compiler and
 runtime implementation.
+
+AI-readable entry points are generated from the same registry:
+`/llms.txt` lists the guides, `/llms-full.txt` combines their Markdown, and
+`/api/docs/<slug>` serves an individual page as `text/markdown`. The site also
+publishes `/robots.txt` and `/sitemap.xml` for crawler discovery.

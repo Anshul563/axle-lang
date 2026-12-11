@@ -9,6 +9,10 @@ export const metadata: Metadata = {
   },
   description:
     "Axle is an early-stage programming language for building native backend services.",
+  other: {
+    "llms-txt": "/llms.txt",
+    "llms-full-txt": "/llms-full.txt",
+  },
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

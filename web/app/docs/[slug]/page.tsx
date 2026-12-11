@@ -1,10 +1,9 @@
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
 import type { Metadata } from "next";
 import { MDXRemote } from "next-mdx-remote/rsc";
 import { notFound } from "next/navigation";
 import remarkGfm from "remark-gfm";
 import { DocsLayout } from "@/components/docs-layout";
+import { readDocSource } from "@/lib/docs-content";
 import { docPages, getDocPage } from "@/lib/docs";
 
 type DocsArticleProps = {
@@ -28,6 +27,11 @@ export async function generateMetadata({
   return {
     title: page.title,
     description: page.description,
+    alternates: {
+      types: {
+        "text/markdown": `/api/docs/${slug}`,
+      },
+    },
   };
 }
 
@@ -38,20 +42,7 @@ export default async function DocsArticle({ params }: DocsArticleProps) {
     notFound();
   }
 
-  const sourcePath =
-    slug === "language"
-      ? join(process.cwd(), "..", "docs", "spec.md")
-      : slug === "roadmap"
-        ? join(process.cwd(), "..", "docs", "roadmap.md")
-      : join(process.cwd(), "content", "docs", `${slug}.md`);
-  let source: string;
-  try {
-    source = await readFile(sourcePath, "utf8");
-  } catch (error) {
-    throw new Error(`Could not load documentation page "${slug}".`, {
-      cause: error,
-    });
-  }
+  let source = await readDocSource(slug);
 
   if (slug === "language" || slug === "roadmap") {
     source = source.replace(/^# .+\n+/, "");
