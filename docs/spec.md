@@ -35,6 +35,14 @@ return type, and use `{ ... }` blocks. `if` and `while` conditions are enclosed
 in parentheses and must have type `bool`. An `else` block is optional.
 `print(expression);` writes the value followed by a newline.
 
+## Imports and modules
+
+A source file can include other files with `import "path";`, where the path is
+resolved relative to the importing file. Imported files contribute their
+functions and structs to the program, and imports are transitive. A file is
+included at most once, even when several files import it or imports form a
+cycle. All files are compiled together as a single program.
+
 Comments start with `//` and continue to the end of the line.
 
 ## Basic type rules
@@ -80,7 +88,8 @@ expression statement. This distinction uses bounded lookahead and no token
 rewind.
 
 ```ebnf
-program          = { struct_declaration | function } ;
+program          = { import_declaration | struct_declaration | function } ;
+import_declaration = "import", STRING_LITERAL, ";" ;
 struct_declaration = "struct", IDENT, "{", [ struct_fields ], "}" ;
 struct_fields    = struct_field, { ",", struct_field }, [ "," ] ;
 struct_field     = IDENT, ":", type ;
@@ -135,7 +144,7 @@ arguments        = expression, { ",", expression } ;
 
 ## Keywords and operators
 
-Keywords: `fn`, `struct`, `let`, `if`, `else`, `while`, `return`, `print`,
+Keywords: `fn`, `struct`, `import`, `let`, `if`, `else`, `while`, `return`, `print`,
 `int`, `bool`, `string`, `true`, `false`.
 
 Operators: `+`, `-`, `*`, `/`, `%`, `!`, `=`, `==`, `!=`, `<`, `<=`, `>`, `>=`,
@@ -275,8 +284,27 @@ fn main() -> int {
 }
 ```
 
+### Imports
+
+```axl
+// lib/math.axl
+fn double(value: int) -> int {
+    return value * 2;
+}
+```
+
+```axl
+// main.axl
+import "lib/math.axl";
+
+fn main() -> int {
+    print(double(21));
+    return 0;
+}
+```
+
 ## Future features
 
-Modules, nested structs, growable arrays, per-request memory arenas, async, and
-HTTP routing are planned for future versions and are not designed by this
-specification.
+Visibility rules, package layout, nested structs, growable arrays, per-request
+memory arenas, async, and HTTP routing are planned for future versions and are
+not designed by this specification.

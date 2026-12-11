@@ -22,8 +22,16 @@ impl Span {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Program {
+    pub imports: Vec<ImportDecl>,
     pub structs: Vec<StructDecl>,
     pub functions: Vec<Function>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImportDecl {
+    /// The quoted path literal, including its double quotes.
+    pub path: Span,
     pub span: Span,
 }
 
@@ -274,37 +282,52 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_program(mut self) -> Result<Program, ParseError> {
+        let mut imports = Vec::new();
         let mut structs = Vec::new();
         let mut functions = Vec::new();
         while !self.is_at_end() {
             match self.current_token().kind {
+                TokenKind::Import => imports.push(self.parse_import()?),
                 TokenKind::Struct => structs.push(self.parse_struct()?),
                 _ => functions.push(self.parse_function()?),
             }
         }
 
-        let start = structs
+        let start = imports
             .first()
             .map(|declaration| declaration.span.offset)
             .into_iter()
+            .chain(structs.first().map(|declaration| declaration.span.offset))
             .chain(functions.first().map(|function| function.span.offset))
             .min()
             .unwrap_or(0);
-        let end = structs
+        let end = imports
             .last()
             .map(|declaration| declaration.span.end())
             .into_iter()
+            .chain(structs.last().map(|declaration| declaration.span.end()))
             .chain(functions.last().map(|function| function.span.end()))
             .max()
             .unwrap_or(start);
 
         Ok(Program {
+            imports,
             structs,
             functions,
             span: Span {
                 offset: start,
                 length: end - start,
             },
+        })
+    }
+
+    fn parse_import(&mut self) -> Result<ImportDecl, ParseError> {
+        let start = self.expect(TokenKind::Import, "`import`")?;
+        let path = self.expect(TokenKind::StringLiteral, "import path string")?;
+        let end = self.expect(TokenKind::Semicolon, "`;`")?;
+        Ok(ImportDecl {
+            path: token_span(&path),
+            span: Span::cover(token_span(&start), token_span(&end)),
         })
     }
 
@@ -1130,6 +1153,20 @@ mod tests {
     fn rejects_zero_length_array_types() {
         let error = parse("fn main() -> int { let xs: [int; 0] = [1]; return 0; }").unwrap_err();
         assert_eq!(error.kind, ParseErrorKind::InvalidArrayLength);
+    }
+
+    #[test]
+    fn parses_imports_before_declarations() {
+        let source =
+            "import \"lib/math.axl\";\nimport \"lib/text.axl\";\nfn main() -> int { return 0; }";
+        let program = parse(source).unwrap();
+        assert_eq!(program.imports.len(), 2);
+        assert_eq!(
+            &source[program.imports[0].path.offset
+                ..program.imports[0].path.offset + program.imports[0].path.length],
+            "\"lib/math.axl\""
+        );
+        assert_eq!(program.functions.len(), 1);
     }
 
     #[test]

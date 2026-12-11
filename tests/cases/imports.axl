@@ -1,0 +1,12 @@
+import "lib/greet.axl";
+
+fn main() -> int {
+    let message = greet("Axle");
+    print(message);
+    print(doubled(21));
+
+    let greeting = Greeting { prefix: message, count: doubled(2) };
+    print(greeting.prefix);
+    print(greeting.count);
+    return 0;
+}

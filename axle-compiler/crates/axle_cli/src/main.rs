@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -107,12 +108,12 @@ fn cfg_file(path: &str) -> ExitCode {
 }
 
 fn opt_file(path: &str) -> ExitCode {
-    let (source, cfg) = match load_cfg(path) {
+    let (unit, cfg) = match load_cfg(path) {
         Ok(loaded) => loaded,
         Err(status) => return status,
     };
 
-    match axle_opt::optimize(&cfg, &source) {
+    match axle_opt::optimize(&cfg, &unit.code) {
         Ok(optimized) => {
             println!("{:#?}", optimized.program);
             eprintln!(
@@ -138,12 +139,12 @@ fn opt_file(path: &str) -> ExitCode {
 }
 
 fn qbe_file(path: &str) -> ExitCode {
-    let (source, cfg) = match load_cfg(path) {
+    let (unit, cfg) = match load_cfg(path) {
         Ok(loaded) => loaded,
         Err(status) => return status,
     };
 
-    let optimized = match axle_opt::optimize(&cfg, &source) {
+    let optimized = match axle_opt::optimize(&cfg, &unit.code) {
         Ok(optimized) => optimized.program,
         Err(error) => {
             eprintln!(
@@ -154,7 +155,7 @@ fn qbe_file(path: &str) -> ExitCode {
         }
     };
 
-    match axle_codegen::emit_qbe(&optimized, &source) {
+    match axle_codegen::emit_qbe(&optimized, &unit.code) {
         Ok(qbe) => {
             print!("{qbe}");
             ExitCode::SUCCESS
@@ -170,12 +171,12 @@ fn qbe_file(path: &str) -> ExitCode {
 }
 
 fn build_file(path: &str, output: Option<&str>) -> ExitCode {
-    let (source, cfg) = match load_cfg(path) {
+    let (unit, cfg) = match load_cfg(path) {
         Ok(loaded) => loaded,
         Err(status) => return status,
     };
 
-    let optimized = match axle_opt::optimize(&cfg, &source) {
+    let optimized = match axle_opt::optimize(&cfg, &unit.code) {
         Ok(optimized) => optimized.program,
         Err(error) => {
             eprintln!(
@@ -186,7 +187,7 @@ fn build_file(path: &str, output: Option<&str>) -> ExitCode {
         }
     };
 
-    let qbe_il = match axle_codegen::emit_qbe(&optimized, &source) {
+    let qbe_il = match axle_codegen::emit_qbe(&optimized, &unit.code) {
         Ok(qbe) => qbe,
         Err(error) => {
             eprintln!(
@@ -277,16 +278,20 @@ fn build_temp_directory() -> Result<PathBuf, String> {
     Ok(directory)
 }
 
-fn load_program(path: &str) -> Result<(String, axle_parser::Program), ExitCode> {
-    let source = fs::read_to_string(path).map_err(|error| {
-        eprintln!("axle: could not read '{path}': {error}");
-        ExitCode::FAILURE
-    })?;
+fn load_program(path: &str) -> Result<(SourceUnit, axle_parser::Program), ExitCode> {
+    let unit = match build_source_unit(Path::new(path)) {
+        Ok(unit) => unit,
+        Err(message) => {
+            eprintln!("axle: {message}");
+            return Err(ExitCode::FAILURE);
+        }
+    };
 
-    match axle_parser::parse(&source) {
-        Ok(program) => Ok((source, program)),
+    match axle_parser::parse(&unit.code) {
+        Ok(program) => Ok((unit, program)),
         Err(error) => {
-            eprintln!("axle: {path}:{}:{}: {error}", error.line, error.column);
+            let (file, line, column) = unit.location(error.span.offset);
+            eprintln!("axle: {file}:{line}:{column}: {error}");
             Err(ExitCode::FAILURE)
         }
     }
@@ -294,47 +299,200 @@ fn load_program(path: &str) -> Result<(String, axle_parser::Program), ExitCode> 
 
 fn load_checked(
     path: &str,
-) -> Result<(String, axle_parser::Program, axle_types::TypeInfo), ExitCode> {
-    let (source, program) = load_program(path)?;
+) -> Result<(SourceUnit, axle_parser::Program, axle_types::TypeInfo), ExitCode> {
+    let (unit, program) = load_program(path)?;
 
-    match axle_types::check(&program, &source) {
-        Ok(type_info) => Ok((source, program, type_info)),
+    match axle_types::check(&program, &unit.code) {
+        Ok(type_info) => Ok((unit, program, type_info)),
         Err(errors) => {
             for error in errors {
-                eprintln!(
-                    "axle: {path}:{}:{}: {}",
-                    error.line, error.column, error.message
-                );
+                let (file, line, column) = unit.location(error.span.offset);
+                eprintln!("axle: {file}:{line}:{column}: {}", error.message);
             }
             Err(ExitCode::FAILURE)
         }
     }
 }
 
-fn load_cfg(path: &str) -> Result<(String, axle_cfg::CfgProgram), ExitCode> {
-    let (source, program, type_info) = load_checked(path)?;
+fn load_cfg(path: &str) -> Result<(SourceUnit, axle_cfg::CfgProgram), ExitCode> {
+    let (unit, program, type_info) = load_checked(path)?;
 
     let ir = match axle_ir::lower(&program, &type_info) {
         Ok(ir) => ir,
         Err(error) => {
-            eprintln!(
-                "axle: IR lowering failed at byte {}: {}",
-                error.span.offset, error.message
+            report_located(
+                &unit,
+                error.span.offset,
+                "IR lowering failed",
+                error.message,
             );
             return Err(ExitCode::FAILURE);
         }
     };
 
     match axle_cfg::lower(&ir) {
-        Ok(cfg) => Ok((source, cfg)),
+        Ok(cfg) => Ok((unit, cfg)),
         Err(error) => {
-            eprintln!(
-                "axle: CFG lowering failed at byte {}: {}",
-                error.span.offset, error.message
+            report_located(
+                &unit,
+                error.span.offset,
+                "CFG lowering failed",
+                error.message,
             );
             Err(ExitCode::FAILURE)
         }
     }
+}
+
+fn report_located(unit: &SourceUnit, offset: usize, context: &str, message: &str) {
+    let (file, line, column) = unit.location(offset);
+    eprintln!("axle: {file}:{line}:{column}: {context}: {message}");
+}
+
+/// A loaded multi-file program. `code` is the concatenation of every source
+/// file with `import` declarations blanked out; all compiler spans refer to it.
+struct SourceUnit {
+    code: String,
+    segments: Vec<SourceSegment>,
+}
+
+struct SourceSegment {
+    start: usize,
+    end: usize,
+    path: PathBuf,
+    text: String,
+}
+
+struct SourceFile {
+    path: PathBuf,
+    text: String,
+    imports: Vec<axle_parser::Span>,
+}
+
+impl SourceUnit {
+    /// Maps an offset in the combined source back to a file, line, and column.
+    fn location(&self, offset: usize) -> (String, usize, usize) {
+        let Some(segment) = self
+            .segments
+            .iter()
+            .find(|segment| offset >= segment.start && offset <= segment.end)
+            .or_else(|| self.segments.last())
+        else {
+            return ("<unknown>".to_owned(), 1, 1);
+        };
+
+        let local = offset.saturating_sub(segment.start).min(segment.text.len());
+        let prefix = &segment.text[..local];
+        let line = prefix.bytes().filter(|byte| *byte == b'\n').count() + 1;
+        let line_start = prefix.rfind('\n').map_or(0, |index| index + 1);
+        let column = segment.text[line_start..local].chars().count() + 1;
+        (segment.path.display().to_string(), line, column)
+    }
+}
+
+fn build_source_unit(path: &Path) -> Result<SourceUnit, String> {
+    let mut visited = HashSet::new();
+    let mut files = Vec::new();
+    collect_source_files(path, &mut visited, &mut files)?;
+
+    let mut code = String::new();
+    let mut segments = Vec::new();
+    for file in files {
+        let mut bytes = file.text.as_bytes().to_vec();
+        for span in &file.imports {
+            for byte in &mut bytes[span.offset..span.offset + span.length] {
+                if *byte != b'\n' {
+                    *byte = b' ';
+                }
+            }
+        }
+        let blanked = String::from_utf8(bytes)
+            .map_err(|_| format!("'{}' is not valid UTF-8", file.path.display()))?;
+        let start = code.len();
+        code.push_str(&blanked);
+        let end = code.len();
+        if !code.ends_with('\n') {
+            code.push('\n');
+        }
+        segments.push(SourceSegment {
+            start,
+            end,
+            path: file.path,
+            text: file.text,
+        });
+    }
+
+    Ok(SourceUnit { code, segments })
+}
+
+fn collect_source_files(
+    path: &Path,
+    visited: &mut HashSet<PathBuf>,
+    files: &mut Vec<SourceFile>,
+) -> Result<(), String> {
+    let canonical = fs::canonicalize(path)
+        .map_err(|error| format!("could not read '{}': {error}", path.display()))?;
+    if !visited.insert(canonical.clone()) {
+        return Ok(());
+    }
+
+    let text = fs::read_to_string(&canonical)
+        .map_err(|error| format!("could not read '{}': {error}", canonical.display()))?;
+    let program = axle_parser::parse(&text).map_err(|error| {
+        format!(
+            "{}:{}:{}: {error}",
+            canonical.display(),
+            error.line,
+            error.column
+        )
+    })?;
+    let base = canonical.parent().unwrap_or_else(|| Path::new("."));
+
+    for import in &program.imports {
+        let literal = &text[import.path.offset..import.path.offset + import.path.length];
+        let relative = literal
+            .strip_prefix('"')
+            .and_then(|literal| literal.strip_suffix('"'))
+            .ok_or_else(|| {
+                format!(
+                    "{}:{}:{}: invalid import path",
+                    canonical.display(),
+                    error_line(&text, import.path.offset),
+                    error_column(&text, import.path.offset)
+                )
+            })?;
+        if relative.is_empty() {
+            return Err(format!(
+                "{}:{}:{}: import path cannot be empty",
+                canonical.display(),
+                error_line(&text, import.path.offset),
+                error_column(&text, import.path.offset)
+            ));
+        }
+        collect_source_files(&base.join(relative), visited, files)?;
+    }
+
+    files.push(SourceFile {
+        path: canonical,
+        text,
+        imports: program.imports.iter().map(|import| import.span).collect(),
+    });
+    Ok(())
+}
+
+fn error_line(text: &str, offset: usize) -> usize {
+    text[..offset.min(text.len())]
+        .bytes()
+        .filter(|byte| *byte == b'\n')
+        .count()
+        + 1
+}
+
+fn error_column(text: &str, offset: usize) -> usize {
+    let offset = offset.min(text.len());
+    let prefix = &text[..offset];
+    let line_start = prefix.rfind('\n').map_or(0, |index| index + 1);
+    text[line_start..offset].chars().count() + 1
 }
 
 // ---------------------------------------------------------------------------
@@ -468,10 +626,8 @@ fn case_name(path: &Path) -> String {
 }
 
 fn run_case(path: &Path, toolchain: &Toolchain) -> Result<bool, String> {
-    let source = fs::read_to_string(path)
-        .map_err(|error| format!("could not read '{}': {error}", path.display()))?;
-
-    let qbe = compile_to_qbe(&source).map_err(|error| format!("{}: {error}", path.display()))?;
+    let unit = build_source_unit(path)?;
+    let qbe = compile_to_qbe(&unit.code).map_err(|error| format!("{}: {error}", path.display()))?;
 
     let Toolchain::Ready { qbe: qbe_bin, cc } = toolchain else {
         return Ok(false);

@@ -18,10 +18,13 @@ work.
 
 ## Phase 2 — Modularity
 
-- `import`/`mod` declarations and multi-file compilation.
-- Public/private visibility, deterministic module initialization.
+- `import` declarations and multi-file compilation are done: paths resolve
+  relative to the importing file, imports are transitive, and each file is
+  included once.
+- Public/private visibility, deterministic module initialization, and `mod`
+  namespaces remain.
 - A package layout so libraries can be compiled without the CLI knowing their
-  internals.
+  internals remains.
 
 ## Phase 3 — Runtime and memory
 
@@ -59,3 +62,11 @@ pipeline stays sound:
   are not bounds-checked.
 - Array printing and array equality are rejected like their struct
   counterparts.
+
+## Current constraints (Phase 2, imports)
+
+- Import paths are string literals resolved relative to the importing file.
+- Every imported file is compiled into the same program; there are no
+  namespaces, visibility modifiers, or separately compiled artifacts yet.
+- A file imported through multiple paths is included once, and import cycles
+  are tolerated rather than diagnosed.

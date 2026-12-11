@@ -2,6 +2,7 @@
 pub enum TokenKind {
     Fn,
     Struct,
+    Import,
     Let,
     If,
     Else,
@@ -147,6 +148,7 @@ impl<'a> Lexer<'a> {
         match &self.source[start..self.offset] {
             "fn" => TokenKind::Fn,
             "struct" => TokenKind::Struct,
+            "import" => TokenKind::Import,
             "let" => TokenKind::Let,
             "if" => TokenKind::If,
             "else" => TokenKind::Else,

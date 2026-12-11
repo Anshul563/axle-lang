@@ -1,0 +1,14 @@
+import "math.axl";
+
+struct Greeting {
+    prefix: string,
+    count: int,
+}
+
+fn greet(name: string) -> string {
+    return "Hello, " + name + "!";
+}
+
+fn doubled(value: int) -> int {
+    return double(value);
+}
