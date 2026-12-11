@@ -69,3 +69,59 @@ jobs:
         working-directory: web
       - run: npm run build
         working-directory: web
+
+  release-linux:
+    name: Linux x86_64 release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [compiler, web]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build compiler
+        run: cargo build --release --locked -p axle_cli --bin axle
+        working-directory: axle-compiler
+      - name: Package Linux archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          asset="axle-${version}-linux-x86_64-gnu.tar.gz"
+          mkdir -p dist/package
+          cp axle-compiler/target/release/axle dist/package/
+          cp README.md LICENSE dist/package/
+          cat > dist/package/INSTALL.txt <<'EOF'
+          Axle compiler for Linux x86_64 (GNU/Linux)
+
+          Install the axle executable somewhere on PATH.
+
+          `axle build` additionally requires QBE and a C compiler. The defaults
+          are `qbe` and `cc`; override them with AXLE_QBE and CC/AXLE_CC.
+
+          This release does not support Windows or macOS.
+          EOF
+          tar -czf "${GITHUB_WORKSPACE}/dist/${asset}" -C dist/package .
+          (
+            cd dist
+            sha256sum "$asset" > SHA256SUMS
+            sha256sum -c SHA256SUMS
+          )
+          cat > dist/RELEASE_NOTES.txt <<EOF
+          Axle compiler ${GITHUB_REF_NAME}, Linux x86_64 (GNU/Linux).
+
+          This is an early prototype. Building Axle programs requires QBE and
+          a C compiler. Windows and macOS are not supported by this release.
+          EOF
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          gh release create "${GITHUB_REF_NAME}" \
+            "dist/axle-${version}-linux-x86_64-gnu.tar.gz" \
+            dist/SHA256SUMS \
+            --verify-tag \
+            --title "Axle compiler ${GITHUB_REF_NAME} - Linux x86_64" \
+            --notes-file dist/RELEASE_NOTES.txt

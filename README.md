@@ -64,6 +64,10 @@ QBE executable path or `CC`/`AXLE_CC` to a custom C compiler; it defaults to
 `qbe` and `cc`. Without `-o`, a source file builds beside that file using its
 stem; a package builds to `target/<directory-name>` within the package.
 
+Prebuilt compiler releases are provided for Linux x86_64 (GNU/Linux). The
+compiler itself requires no QBE to run, but `axle build` needs QBE and a C
+compiler. Windows and macOS are not supported yet.
+
 Packages use `axle.toml`, `src/main.axl` (or `src/lib.axl` for a library), and
 local path dependencies. Package registry resolution and incremental build
 caching are not implemented yet; see [`docs/spec.md`](docs/spec.md).
