@@ -85,6 +85,7 @@ pub fn optimize(program: &CfgProgram, source: &str) -> Result<OptimizedProgram, 
         program: CfgProgram {
             structs: program.structs.clone(),
             arrays: program.arrays.clone(),
+            vectors: program.vectors.clone(),
             functions,
             span: program.span,
         },
@@ -211,6 +212,10 @@ fn fold_instruction(
         | InstructionKind::ArrayLiteral { .. }
         | InstructionKind::LoadIndex { .. }
         | InstructionKind::Length { .. }
+        | InstructionKind::Substring { .. }
+        | InstructionKind::VectorLiteral { .. }
+        | InstructionKind::Push { .. }
+        | InstructionKind::Pop { .. }
         | InstructionKind::StoreIndex { .. }
         | InstructionKind::Print { .. } => {}
     }
@@ -627,11 +632,15 @@ fn eliminate_dead_values(function: &mut CfgFunction, stats: &mut OptimizeStats) 
                     | InstructionKind::ArrayLiteral { result, .. }
                     | InstructionKind::LoadField { result, .. }
                     | InstructionKind::LoadIndex { result, .. }
-                    | InstructionKind::Length { result, .. } => Some(*result),
+                    | InstructionKind::Length { result, .. }
+                    | InstructionKind::Substring { result, .. }
+                    | InstructionKind::VectorLiteral { result, .. }
+                    | InstructionKind::Pop { result, .. } => Some(*result),
                     InstructionKind::StoreLocal { .. }
                     | InstructionKind::StoreField { .. }
                     | InstructionKind::StoreIndex { .. }
                     | InstructionKind::Call { .. }
+                    | InstructionKind::Push { .. }
                     | InstructionKind::Print { .. } => None,
                 };
                 result.is_none_or(|result| used.contains(&result))
@@ -693,6 +702,26 @@ fn collect_used_values(function: &CfgFunction) -> HashSet<ValueId> {
                 }
                 InstructionKind::Length { value, .. } => {
                     used.insert(*value);
+                }
+                InstructionKind::Substring {
+                    text,
+                    start,
+                    length,
+                    ..
+                } => {
+                    used.insert(*text);
+                    used.insert(*start);
+                    used.insert(*length);
+                }
+                InstructionKind::VectorLiteral { elements, .. } => {
+                    used.extend(elements.iter().copied());
+                }
+                InstructionKind::Push { vector, value, .. } => {
+                    used.insert(*vector);
+                    used.insert(*value);
+                }
+                InstructionKind::Pop { vector, .. } => {
+                    used.insert(*vector);
                 }
                 InstructionKind::StoreIndex { base, index, value } => {
                     used.insert(*base);
@@ -945,6 +974,28 @@ fn apply_renames(
                 }
                 InstructionKind::Length { value, .. } => {
                     *value = resolve_value(*value, renames)?;
+                }
+                InstructionKind::Substring {
+                    text,
+                    start,
+                    length,
+                    ..
+                } => {
+                    *text = resolve_value(*text, renames)?;
+                    *start = resolve_value(*start, renames)?;
+                    *length = resolve_value(*length, renames)?;
+                }
+                InstructionKind::VectorLiteral { elements, .. } => {
+                    for element in elements {
+                        *element = resolve_value(*element, renames)?;
+                    }
+                }
+                InstructionKind::Push { vector, value, .. } => {
+                    *vector = resolve_value(*vector, renames)?;
+                    *value = resolve_value(*value, renames)?;
+                }
+                InstructionKind::Pop { vector, .. } => {
+                    *vector = resolve_value(*vector, renames)?;
                 }
                 InstructionKind::StoreIndex { base, index, value } => {
                     *base = resolve_value(*base, renames)?;

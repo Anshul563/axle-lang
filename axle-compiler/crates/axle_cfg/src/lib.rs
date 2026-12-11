@@ -3,7 +3,7 @@ use axle_ir::{
     IrUnaryOperator,
 };
 use axle_parser::Span;
-use axle_types::{ArrayId, FunctionId, LocalId, StructId, Type};
+use axle_types::{ArrayId, FunctionId, LocalId, StructId, Type, VectorId};
 use std::collections::HashMap;
 use std::fmt;
 
@@ -17,6 +17,7 @@ pub struct ValueId(pub usize);
 pub struct CfgProgram {
     pub structs: Vec<CfgStruct>,
     pub arrays: Vec<CfgArray>,
+    pub vectors: Vec<CfgVector>,
     pub functions: Vec<CfgFunction>,
     pub span: Span,
 }
@@ -40,6 +41,12 @@ pub struct CfgArray {
     pub element: Type,
     pub length: usize,
     pub size: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CfgVector {
+    pub id: VectorId,
+    pub element: Type,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,6 +161,27 @@ pub enum InstructionKind {
         result: ValueId,
         value: ValueId,
     },
+    Substring {
+        result: ValueId,
+        text: ValueId,
+        start: ValueId,
+        length: ValueId,
+    },
+    VectorLiteral {
+        result: ValueId,
+        vector_id: VectorId,
+        elements: Vec<ValueId>,
+    },
+    Push {
+        result: ValueId,
+        vector: ValueId,
+        value: ValueId,
+    },
+    Pop {
+        result: ValueId,
+        vector: ValueId,
+        ty: Type,
+    },
     StoreIndex {
         base: ValueId,
         index: ValueId,
@@ -234,6 +262,14 @@ pub fn lower(program: &IrProgram) -> Result<CfgProgram, CfgError> {
             size: 8 * (array.length as u64),
         })
         .collect();
+    let vectors = program
+        .vectors
+        .iter()
+        .map(|vector| CfgVector {
+            id: vector.id,
+            element: vector.element,
+        })
+        .collect();
 
     let functions = program
         .functions
@@ -252,6 +288,7 @@ pub fn lower(program: &IrProgram) -> Result<CfgProgram, CfgError> {
     Ok(CfgProgram {
         structs,
         arrays,
+        vectors,
         functions,
         span: program.span,
     })
@@ -483,7 +520,7 @@ impl FunctionBuilder {
                 value,
             } => {
                 let ty = self.require_local(*local, statement.span)?;
-                if !matches!(ty, Type::Array(_)) {
+                if !matches!(ty, Type::Array(_) | Type::Vector(_)) {
                     return Err(CfgError {
                         span: statement.span,
                         message: "index assignment base is not an array local",
@@ -632,6 +669,52 @@ impl FunctionBuilder {
                 )?;
                 Ok(result)
             }
+            IrExprKind::VectorLiteral {
+                vector_id,
+                elements,
+            } => {
+                let elements = elements
+                    .iter()
+                    .map(|element| self.lower_expression(element))
+                    .collect::<Result<_, _>>()?;
+                let result = self.fresh_value();
+                self.emit(
+                    InstructionKind::VectorLiteral {
+                        result,
+                        vector_id: *vector_id,
+                        elements,
+                    },
+                    expression.span,
+                )?;
+                Ok(result)
+            }
+            IrExprKind::Push { vector, value } => {
+                let vector = self.lower_expression(vector)?;
+                let value = self.lower_expression(value)?;
+                let result = self.fresh_value();
+                self.emit(
+                    InstructionKind::Push {
+                        result,
+                        vector,
+                        value,
+                    },
+                    expression.span,
+                )?;
+                Ok(result)
+            }
+            IrExprKind::Pop { vector } => {
+                let vector = self.lower_expression(vector)?;
+                let result = self.fresh_value();
+                self.emit(
+                    InstructionKind::Pop {
+                        result,
+                        vector,
+                        ty: expression.ty,
+                    },
+                    expression.span,
+                )?;
+                Ok(result)
+            }
             IrExprKind::FieldAccess { base, field } => {
                 let base = self.lower_expression(base)?;
                 let result = self.fresh_value();
@@ -665,6 +748,26 @@ impl FunctionBuilder {
                 let value = self.lower_expression(value)?;
                 let result = self.fresh_value();
                 self.emit(InstructionKind::Length { result, value }, expression.span)?;
+                Ok(result)
+            }
+            IrExprKind::Substring {
+                text,
+                start,
+                length,
+            } => {
+                let text = self.lower_expression(text)?;
+                let start = self.lower_expression(start)?;
+                let length = self.lower_expression(length)?;
+                let result = self.fresh_value();
+                self.emit(
+                    InstructionKind::Substring {
+                        result,
+                        text,
+                        start,
+                        length,
+                    },
+                    expression.span,
+                )?;
                 Ok(result)
             }
             IrExprKind::ArrayLiteral { elements } => {

@@ -15,13 +15,19 @@ functions, control flow, comments, and printing.
   this memory is not reclaimed until arenas are added. `len(text)` returns the
   length of a string in bytes, and `text[index]` reads a single UTF-8 byte as an
   `int`. Indexing is bounds-checked at runtime, and strings are immutable.
-- A struct is a named record declared with `struct Name { ... }`. Its fields
-  have type `int`, `bool`, or `string` in this version. Struct values are copied
-  on assignment and can be read and written field by field.
+- A struct is a named record declared with `struct Name { ... }`. Fields may
+  contain `int`, `bool`, `string`, structs, or fixed arrays. Struct values are
+  copied on assignment and can be read and written field by field.
 - An array has a fixed length and a spelled type: `[int; 3]` is an array of
   three `int` values. Elements may be `int`, `bool`, or `string`; arrays of
   arrays and arrays of structs are not supported in this version. Array values
-  are copied on assignment, and indexing is bounds-checked at runtime.
+  are copied on assignment, and indexing is bounds-checked at runtime. Arrays
+  may contain structs or fixed arrays.
+- A growable vector has the type `vec<T>` and is created by `vec(value, ...)`.
+  `push(vector, value)` appends a value, `pop(vector)` removes and returns the
+  final value, and `len(vector)` returns the element count. Vector indexing is
+  bounds-checked at runtime. Vectors are heap-backed and currently use copy
+  semantics for the pointer value.
 
 ## Bindings and statements
 
@@ -71,8 +77,10 @@ local name twice.
   same element type. The declared length must match the literal length. Indexes
   must be `int` values.
 - `len(value)` accepts a string or a fixed-size array and returns its length in
-  bytes or elements as an `int`. A user-defined function named `len` takes
+  bytes or elements as an `int`; it also accepts a growable vector. A user-defined function named `len` takes
   precedence over the builtin.
+- `substring(text, start, length)` creates a bounded copy of a string segment.
+  Negative indexes and ranges outside the string are runtime errors.
 - Struct and array values support deep `==` and `!=` comparisons when their types
   match. Struct fields and array elements are compared recursively within the
   supported field and element types. Struct and array values cannot be printed
@@ -105,7 +113,9 @@ struct_field     = IDENT, ":", type ;
 function         = "fn", IDENT, "(", [ parameters ], ")", "->", type, block ;
 parameters       = parameter, { ",", parameter } ;
 parameter        = IDENT, ":", type ;
-type             = "int" | "bool" | "string" | IDENT | "[", type, ";", INT_LITERAL, "]" ;
+type             = "int" | "bool" | "string" | IDENT
+                 | "[", type, ";", INT_LITERAL, "]"
+                 | "vec", "<", type, ">" ;
 
 block            = "{", { statement }, "}" ;
 statement        = let_statement
@@ -337,6 +347,8 @@ fn main() -> int {
 
 ## Future features
 
-Visibility rules, package layout, nested structs, growable arrays, per-request
-memory arenas, async, and HTTP routing are planned for future versions and are
-not designed by this specification.
+Visibility rules, package layout, per-request memory arenas, async, and HTTP
+routing are planned for future versions and are not designed by this
+specification. Nested structs, fixed and growable nested aggregates, string
+substrings, and a runtime arena block primitive are now implemented at the
+initial Phase 1 level.

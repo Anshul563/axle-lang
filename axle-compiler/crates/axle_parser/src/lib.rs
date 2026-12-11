@@ -81,6 +81,9 @@ pub enum TypeKind {
         element: Box<TypeRef>,
         length: usize,
     },
+    Vector {
+        element: Box<TypeRef>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -400,6 +403,21 @@ impl<'a> Parser<'a> {
 
     fn parse_type(&mut self) -> Result<TypeRef, ParseError> {
         let token = self.current_token();
+        if token.kind == TokenKind::Identifier
+            && token.text(self.source) == "vec"
+            && self.peek_token(1).kind == TokenKind::Less
+        {
+            let start = self.advance();
+            self.advance();
+            let element = self.parse_type()?;
+            let end = self.expect(TokenKind::Greater, "`>`")?;
+            return Ok(TypeRef {
+                kind: TypeKind::Vector {
+                    element: Box::new(element),
+                },
+                span: Span::cover(token_span(&start), token_span(&end)),
+            });
+        }
         if token.kind == TokenKind::LeftBracket {
             let start = self.advance();
             let element = self.parse_type()?;

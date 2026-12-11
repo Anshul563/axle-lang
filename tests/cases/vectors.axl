@@ -1,0 +1,11 @@
+fn main() -> int {
+    let values = vec(10, 20);
+    push(values, 30);
+    values[1] = 99;
+    print(len(values));
+    print(values[0]);
+    print(values[1]);
+    print(pop(values));
+    print(len(values));
+    return 0;
+}

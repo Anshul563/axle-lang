@@ -1,10 +1,10 @@
 use axle_cfg::{
-    BasicBlock, BlockId, CfgFunction, CfgProgram, CfgStruct, Constant, Instruction,
+    BasicBlock, BlockId, CfgFunction, CfgProgram, CfgStruct, CfgVector, Constant, Instruction,
     InstructionKind, Terminator, ValueId,
 };
 use axle_ir::{IrBinaryOperator, IrUnaryOperator};
 use axle_parser::Span;
-use axle_types::{ArrayId, FunctionId, LocalId, StructId, Type};
+use axle_types::{ArrayId, FunctionId, LocalId, StructId, Type, VectorId};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fmt::Write as _;
@@ -193,7 +193,7 @@ impl ModuleEmitter<'_> {
         for local in &function.locals {
             let (instruction, size) = match local.ty {
                 Type::Bool => ("alloc4", 4),
-                Type::Int | Type::String => ("alloc8", 8),
+                Type::Int | Type::String | Type::Vector(_) => ("alloc8", 8),
                 Type::Struct(id) => ("alloc8", self.struct_layout(id, local.name)?.size),
                 Type::Array(id) => ("alloc8", self.array_layout(id, local.name)?.size),
             };
@@ -637,6 +637,24 @@ impl ModuleEmitter<'_> {
                         writeln!(output, "\t%v{} =l loadub {address}", result.0)
                             .expect("writing to a String cannot fail");
                     }
+                    Type::Vector(id) => {
+                        let layout = *self.vector_layout(id, instruction.span)?;
+                        let address = self.fresh_scratch();
+                        writeln!(
+                            output,
+                            "\t{address} =l call $axle_vec_get(l %v{}, l %v{})",
+                            base.0, index.0
+                        )
+                        .expect("writing to a String cannot fail");
+                        writeln!(
+                            output,
+                            "\t%v{} ={} {} {address}",
+                            result.0,
+                            qbe_type(layout.element),
+                            load_instruction(layout.element)
+                        )
+                        .expect("writing to a String cannot fail");
+                    }
                     _ => {
                         return Err(self.error(
                             instruction.span,
@@ -662,6 +680,14 @@ impl ModuleEmitter<'_> {
                         writeln!(output, "\t%v{} =l copy {}", result.0, layout.length)
                             .expect("writing to a String cannot fail");
                     }
+                    Type::Vector(_) => {
+                        writeln!(
+                            output,
+                            "\t%v{} =l call $axle_vec_len(l %v{})",
+                            result.0, value.0
+                        )
+                        .expect("writing to a String cannot fail");
+                    }
                     _ => {
                         return Err(
                             self.error(instruction.span, "`len` operand is not an array or string")
@@ -669,30 +695,166 @@ impl ModuleEmitter<'_> {
                     }
                 }
             }
+            InstructionKind::Substring {
+                result,
+                text,
+                start,
+                length,
+            } => {
+                let text_type = *value_types.get(text).ok_or_else(|| {
+                    self.error(instruction.span, "substring text has no value definition")
+                })?;
+                if text_type != Type::String {
+                    return Err(self.error(instruction.span, "substring text must be a string"));
+                }
+                self.require_value_type(value_types, *start, Type::Int, instruction.span)?;
+                self.require_value_type(value_types, *length, Type::Int, instruction.span)?;
+                let (data, text_length) = self.emit_string_parts(*text, output)?;
+                writeln!(
+                    output,
+                    "\t%v{} =l call $axle_string_substring(l {data}, l {text_length}, l %v{}, l %v{})",
+                    result.0,
+                    start.0,
+                    length.0
+                )
+                .expect("writing to a String cannot fail");
+            }
+            InstructionKind::VectorLiteral {
+                result,
+                vector_id,
+                elements,
+            } => {
+                let vector = *self.vector_layout(*vector_id, instruction.span)?;
+                writeln!(
+                    output,
+                    "\t%v{} =l call $axle_vec_create(l 8, l {})",
+                    result.0,
+                    elements.len().max(1)
+                )
+                .expect("writing to a String cannot fail");
+                for value in elements {
+                    self.require_value_type(value_types, *value, vector.element, instruction.span)?;
+                    let slot = self.fresh_scratch();
+                    writeln!(output, "\t{slot} =l alloc8 8")
+                        .expect("writing to a String cannot fail");
+                    match vector.element {
+                        Type::Int => writeln!(output, "\tstorel %v{}, {slot}", value.0),
+                        Type::Bool => writeln!(output, "\tstorew %v{}, {slot}", value.0),
+                        Type::String | Type::Struct(_) | Type::Array(_) | Type::Vector(_) => {
+                            writeln!(output, "\tstorel %v{}, {slot}", value.0)
+                        }
+                    }
+                    .expect("writing to a String cannot fail");
+                    writeln!(output, "\tcall $axle_vec_push(l %v{}, l {slot})", result.0)
+                        .expect("writing to a String cannot fail");
+                }
+            }
+            InstructionKind::Push {
+                result,
+                vector,
+                value,
+            } => {
+                let vector_type = *value_types
+                    .get(vector)
+                    .ok_or_else(|| self.error(instruction.span, "push vector has no type"))?;
+                let Type::Vector(id) = vector_type else {
+                    return Err(self.error(instruction.span, "push base is not a vector"));
+                };
+                let vector_layout = *self.vector_layout(id, instruction.span)?;
+                self.require_value_type(
+                    value_types,
+                    *value,
+                    vector_layout.element,
+                    instruction.span,
+                )?;
+                let slot = self.fresh_scratch();
+                writeln!(output, "\t{slot} =l alloc8 8").expect("writing to a String cannot fail");
+                match vector_layout.element {
+                    Type::Int => writeln!(output, "\tstorel %v{}, {slot}", value.0),
+                    Type::Bool => writeln!(output, "\tstorew %v{}, {slot}", value.0),
+                    Type::String | Type::Struct(_) | Type::Array(_) | Type::Vector(_) => {
+                        writeln!(output, "\tstorel %v{}, {slot}", value.0)
+                    }
+                }
+                .expect("writing to a String cannot fail");
+                writeln!(output, "\tcall $axle_vec_push(l %v{}, l {slot})", vector.0)
+                    .expect("writing to a String cannot fail");
+                writeln!(output, "\t%v{} =l copy %v{}", result.0, vector.0)
+                    .expect("writing to a String cannot fail");
+            }
+            InstructionKind::Pop { result, vector, ty } => {
+                let slot = self.fresh_scratch();
+                writeln!(output, "\t{slot} =l call $axle_vec_pop(l %v{})", vector.0)
+                    .expect("writing to a String cannot fail");
+                writeln!(
+                    output,
+                    "\t%v{} ={} {} {slot}",
+                    result.0,
+                    qbe_type(*ty),
+                    load_instruction(*ty)
+                )
+                .expect("writing to a String cannot fail");
+            }
             InstructionKind::StoreIndex { base, index, value } => {
                 let base_type = *value_types.get(base).ok_or_else(|| {
                     self.error(instruction.span, "index base has no value definition")
                 })?;
-                let Type::Array(id) = base_type else {
-                    return Err(self.error(instruction.span, "index store base is not an array"));
-                };
-                let layout = *self.array_layout(id, instruction.span)?;
-                self.require_value_type(value_types, *value, layout.element, instruction.span)?;
-                self.require_value_type(value_types, *index, Type::Int, instruction.span)?;
-                writeln!(
-                    output,
-                    "\tcall $axle_check_bounds(l %v{}, l {})",
-                    index.0, layout.length
-                )
-                .expect("writing to a String cannot fail");
-                let address = self.index_address(*base, *index, output);
-                writeln!(
-                    output,
-                    "\t{} %v{}, {address}",
-                    store_instruction(layout.element),
-                    value.0
-                )
-                .expect("writing to a String cannot fail");
+                match base_type {
+                    Type::Array(id) => {
+                        let layout = *self.array_layout(id, instruction.span)?;
+                        self.require_value_type(
+                            value_types,
+                            *value,
+                            layout.element,
+                            instruction.span,
+                        )?;
+                        self.require_value_type(value_types, *index, Type::Int, instruction.span)?;
+                        writeln!(
+                            output,
+                            "\tcall $axle_check_bounds(l %v{}, l {})",
+                            index.0, layout.length
+                        )
+                        .expect("writing to a String cannot fail");
+                        let address = self.index_address(*base, *index, output);
+                        writeln!(
+                            output,
+                            "\t{} %v{}, {address}",
+                            store_instruction(layout.element),
+                            value.0
+                        )
+                        .expect("writing to a String cannot fail");
+                    }
+                    Type::Vector(id) => {
+                        let layout = *self.vector_layout(id, instruction.span)?;
+                        self.require_value_type(
+                            value_types,
+                            *value,
+                            layout.element,
+                            instruction.span,
+                        )?;
+                        self.require_value_type(value_types, *index, Type::Int, instruction.span)?;
+                        let address = self.fresh_scratch();
+                        writeln!(
+                            output,
+                            "\t{address} =l call $axle_vec_get(l %v{}, l %v{})",
+                            base.0, index.0
+                        )
+                        .expect("writing to a String cannot fail");
+                        writeln!(
+                            output,
+                            "\t{} %v{}, {address}",
+                            store_instruction(layout.element),
+                            value.0
+                        )
+                        .expect("writing to a String cannot fail");
+                    }
+                    _ => {
+                        return Err(self.error(
+                            instruction.span,
+                            "index store base is not an array or vector",
+                        ));
+                    }
+                }
             }
             InstructionKind::Print { value } => {
                 let ty = *value_types.get(value).ok_or_else(|| {
@@ -717,6 +879,9 @@ impl ModuleEmitter<'_> {
                     }
                     Type::Array(_) => {
                         return Err(self.error(instruction.span, "cannot print an array value"));
+                    }
+                    Type::Vector(_) => {
+                        return Err(self.error(instruction.span, "cannot print a vector value"));
                     }
                 }
             }
@@ -1226,6 +1391,14 @@ impl ModuleEmitter<'_> {
             .ok_or_else(|| self.error(span, "array has no layout"))
     }
 
+    fn vector_layout(&self, id: VectorId, span: Span) -> Result<&CfgVector, CodegenError> {
+        self.program
+            .vectors
+            .get(id.0)
+            .filter(|layout| layout.id == id)
+            .ok_or_else(|| self.error(span, "vector has no layout"))
+    }
+
     fn fresh_scratch(&mut self) -> String {
         let id = self.next_scratch_id;
         self.next_scratch_id += 1;
@@ -1321,6 +1494,14 @@ fn collect_value_types(function: &CfgFunction) -> Result<HashMap<ValueId, Type>,
                 InstructionKind::LoadField { result, ty, .. }
                 | InstructionKind::LoadIndex { result, ty, .. } => Some((*result, *ty)),
                 InstructionKind::Length { result, .. } => Some((*result, Type::Int)),
+                InstructionKind::Substring { result, .. } => Some((*result, Type::String)),
+                InstructionKind::VectorLiteral {
+                    result, vector_id, ..
+                } => Some((*result, Type::Vector(*vector_id))),
+                InstructionKind::Push { result, vector, .. } => {
+                    value_types.get(vector).copied().map(|ty| (*result, ty))
+                }
+                InstructionKind::Pop { result, ty, .. } => Some((*result, *ty)),
                 InstructionKind::StoreLocal { .. }
                 | InstructionKind::StoreField { .. }
                 | InstructionKind::StoreIndex { .. }
@@ -1374,21 +1555,21 @@ fn collect_negated_min_literals(function: &CfgFunction, source: &str) -> HashSet
 
 fn qbe_type(ty: Type) -> &'static str {
     match ty {
-        Type::Int | Type::String | Type::Struct(_) | Type::Array(_) => "l",
+        Type::Int | Type::String | Type::Struct(_) | Type::Array(_) | Type::Vector(_) => "l",
         Type::Bool => "w",
     }
 }
 
 fn load_instruction(ty: Type) -> &'static str {
     match ty {
-        Type::Int | Type::String | Type::Struct(_) | Type::Array(_) => "loadl",
+        Type::Int | Type::String | Type::Struct(_) | Type::Array(_) | Type::Vector(_) => "loadl",
         Type::Bool => "loadw",
     }
 }
 
 fn store_instruction(ty: Type) -> &'static str {
     match ty {
-        Type::Int | Type::String | Type::Struct(_) | Type::Array(_) => "storel",
+        Type::Int | Type::String | Type::Struct(_) | Type::Array(_) | Type::Vector(_) => "storel",
         Type::Bool => "storew",
     }
 }
@@ -1534,6 +1715,26 @@ mod tests {
         assert!(output.contains("storel"));
         assert!(output.contains("loadl"));
         assert!(output.contains("call $axle_print_int(l %v"));
+    }
+
+    #[test]
+    fn emits_nested_structs_and_aggregate_array_elements() {
+        let output = emit_source(
+            "struct Inner { value: int }
+             struct Outer { inner: Inner, values: [int; 2] }
+             fn main() -> int {
+                 let inner = Inner { value: 7 };
+                 let outer = Outer { inner: inner, values: [1, 2] };
+                 let points = [inner, inner];
+                 return outer.inner.value + points[1].value;
+             }",
+        )
+        .expect("nested aggregate source should emit QBE");
+
+        assert!(output.contains("%struct"));
+        assert!(output.contains("%array"));
+        assert!(output.contains("loadl"));
+        assert!(output.contains("storel"));
     }
 
     #[test]

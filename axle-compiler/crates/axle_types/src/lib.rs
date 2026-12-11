@@ -11,6 +11,9 @@ pub struct StructId(pub usize);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ArrayId(pub usize);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct VectorId(pub usize);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Type {
     Int,
@@ -18,6 +21,7 @@ pub enum Type {
     String,
     Struct(StructId),
     Array(ArrayId),
+    Vector(VectorId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -30,6 +34,10 @@ pub struct LocalId(pub usize);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Builtin {
     Length,
+    Substring,
+    Vector,
+    Push,
+    Pop,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +66,11 @@ pub struct ArrayDefinition {
     pub length: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VectorDefinition {
+    pub element: Type,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TypeInfo {
     pub expression_types: HashMap<Span, Type>,
@@ -68,6 +81,7 @@ pub struct TypeInfo {
     pub structs: Vec<StructDefinition>,
     /// Array types in `ArrayId` order. Identical arrays share an ID.
     pub arrays: Vec<ArrayDefinition>,
+    pub vectors: Vec<VectorDefinition>,
     /// Resolves each struct-field name occurrence to its struct and field index.
     pub field_resolutions: HashMap<Span, (StructId, usize)>,
 }
@@ -80,6 +94,7 @@ impl fmt::Display for Type {
             Self::String => "string",
             Self::Struct(_) => "struct",
             Self::Array(_) => "array",
+            Self::Vector(_) => "vector",
         };
         formatter.write_str(name)
     }
@@ -182,12 +197,6 @@ impl<'a> Checker<'a> {
                     self.error(field.name, format!("duplicate field `{field_name}`"));
                 }
                 let ty = self.resolve_type_ref(&field.ty).unwrap_or(Type::Int);
-                if matches!(ty, Type::Struct(_) | Type::Array(_)) {
-                    self.error(
-                        field.ty.span,
-                        "struct fields must be int, bool, or string in this version".to_owned(),
-                    );
-                }
                 fields.push(StructFieldDefinition {
                     name: field.name,
                     ty,
@@ -248,19 +257,12 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            TypeKind::Array { element, length } => match self.resolve_type_ref(element) {
-                Some(Type::Int) => Some(self.array_type(Type::Int, *length)),
-                Some(Type::Bool) => Some(self.array_type(Type::Bool, *length)),
-                Some(Type::String) => Some(self.array_type(Type::String, *length)),
-                Some(_) => {
-                    self.error(
-                        type_ref.span,
-                        "array elements must be int, bool, or string in this version".to_owned(),
-                    );
-                    None
-                }
-                None => None,
-            },
+            TypeKind::Array { element, length } => self
+                .resolve_type_ref(element)
+                .map(|element| self.array_type(element, *length)),
+            TypeKind::Vector { element } => self
+                .resolve_type_ref(element)
+                .map(|element| self.vector_type(element)),
         };
         if let Some(ty) = ty {
             self.type_info.type_refs.insert(type_ref.span, ty);
@@ -282,6 +284,20 @@ impl<'a> Checker<'a> {
             .arrays
             .push(ArrayDefinition { element, length });
         Type::Array(id)
+    }
+
+    fn vector_type(&mut self, element: Type) -> Type {
+        if let Some(index) = self
+            .type_info
+            .vectors
+            .iter()
+            .position(|vector| vector.element == element)
+        {
+            return Type::Vector(VectorId(index));
+        }
+        let id = VectorId(self.type_info.vectors.len());
+        self.type_info.vectors.push(VectorDefinition { element });
+        Type::Vector(id)
     }
 
     fn check_function(&mut self, function: &Function) {
@@ -466,18 +482,36 @@ impl<'a> Checker<'a> {
                 self.type_info
                     .symbols
                     .insert(*base, SymbolId::Local(local.id));
-                let Type::Array(id) = local.ty else {
-                    self.error(
-                        *base,
-                        format!(
-                            "index assignment requires an array local, found {}",
-                            self.type_text(local.ty)
-                        ),
-                    );
-                    return;
-                };
-                if let Some(array) = self.type_info.arrays.get(id.0).copied() {
-                    self.require_type(value_type, array.element, value.span, "array element value");
+                match local.ty {
+                    Type::Array(id) => {
+                        if let Some(array) = self.type_info.arrays.get(id.0).copied() {
+                            self.require_type(
+                                value_type,
+                                array.element,
+                                value.span,
+                                "array element value",
+                            );
+                        }
+                    }
+                    Type::Vector(id) => {
+                        if let Some(vector) = self.type_info.vectors.get(id.0).copied() {
+                            self.require_type(
+                                value_type,
+                                vector.element,
+                                value.span,
+                                "vector element value",
+                            );
+                        }
+                    }
+                    other => {
+                        self.error(
+                            *base,
+                            format!(
+                                "index assignment requires an array or vector local, found {}",
+                                self.type_text(other)
+                            ),
+                        );
+                    }
                 }
             }
             StatementKind::Print { value } => {
@@ -488,6 +522,9 @@ impl<'a> Checker<'a> {
                     }
                     Some(Type::Array(_)) => {
                         self.error(value.span, "cannot print an array value".to_owned());
+                    }
+                    Some(Type::Vector(_)) => {
+                        self.error(value.span, "cannot print a vector value".to_owned());
                     }
                     _ => {}
                 }
@@ -599,6 +636,13 @@ impl<'a> Checker<'a> {
                 self.require_type(index_type, Type::Int, index.span, "array index");
                 self.type_info.arrays.get(id.0).map(|array| array.element)
             }
+            Some(Type::Vector(id)) => {
+                self.require_type(index_type, Type::Int, index.span, "vector index");
+                self.type_info
+                    .vectors
+                    .get(id.0)
+                    .map(|vector| vector.element)
+            }
             Some(Type::String) => {
                 self.require_type(index_type, Type::Int, index.span, "string index");
                 Some(Type::Int)
@@ -627,17 +671,6 @@ impl<'a> Checker<'a> {
         };
 
         let element_type = self.check_expression(first)?;
-        if matches!(element_type, Type::Struct(_) | Type::Array(_)) {
-            self.error(
-                first.span,
-                "array elements must be int, bool, or string in this version".to_owned(),
-            );
-            for element in &elements[1..] {
-                self.check_expression(element);
-            }
-            return None;
-        }
-
         let mut consistent = true;
         for element in &elements[1..] {
             let actual = self.check_expression(element);
@@ -770,6 +803,18 @@ impl<'a> Checker<'a> {
         if function_name == "len" && !self.functions.contains_key(&function_name) {
             return self.check_length_builtin(name, arguments);
         }
+        if function_name == "substring" && !self.functions.contains_key(&function_name) {
+            return self.check_substring_builtin(name, arguments);
+        }
+        if function_name == "vec" && !self.functions.contains_key(&function_name) {
+            return self.check_vector_builtin(name, arguments);
+        }
+        if function_name == "push" && !self.functions.contains_key(&function_name) {
+            return self.check_push_builtin(name, arguments);
+        }
+        if function_name == "pop" && !self.functions.contains_key(&function_name) {
+            return self.check_pop_builtin(name, arguments);
+        }
         let Some(signature) = self.functions.get(&function_name).cloned() else {
             for argument in arguments {
                 self.check_expression(argument);
@@ -820,7 +865,7 @@ impl<'a> Checker<'a> {
         let argument = &arguments[0];
         let argument_type = self.check_expression(argument);
         match argument_type {
-            Some(Type::String | Type::Array(_)) => {
+            Some(Type::String | Type::Array(_) | Type::Vector(_)) => {
                 self.type_info
                     .symbols
                     .insert(name, SymbolId::Builtin(Builtin::Length));
@@ -838,6 +883,134 @@ impl<'a> Checker<'a> {
             }
             None => None,
         }
+    }
+
+    fn check_substring_builtin(&mut self, name: Span, arguments: &[Expr]) -> Option<Type> {
+        if arguments.len() != 3 {
+            for argument in arguments {
+                self.check_expression(argument);
+            }
+            self.error(
+                name,
+                format!(
+                    "builtin `substring` expects 3 arguments, found {}",
+                    arguments.len()
+                ),
+            );
+            return None;
+        }
+
+        let text_type = self.check_expression(&arguments[0]);
+        let start_type = self.check_expression(&arguments[1]);
+        let length_type = self.check_expression(&arguments[2]);
+        if text_type != Some(Type::String) {
+            self.require_type(text_type, Type::String, arguments[0].span, "substring text");
+        }
+        self.require_type(start_type, Type::Int, arguments[1].span, "substring start");
+        self.require_type(
+            length_type,
+            Type::Int,
+            arguments[2].span,
+            "substring length",
+        );
+        if text_type == Some(Type::String)
+            && start_type == Some(Type::Int)
+            && length_type == Some(Type::Int)
+        {
+            self.type_info
+                .symbols
+                .insert(name, SymbolId::Builtin(Builtin::Substring));
+            Some(Type::String)
+        } else {
+            None
+        }
+    }
+
+    fn check_vector_builtin(&mut self, name: Span, arguments: &[Expr]) -> Option<Type> {
+        let Some(first) = arguments.first() else {
+            self.error(
+                name,
+                "builtin `vec` needs at least one initial element".to_owned(),
+            );
+            return None;
+        };
+        let element_type = self.check_expression(first)?;
+        for argument in &arguments[1..] {
+            let actual = self.check_expression(argument);
+            self.require_type(actual, element_type, argument.span, "vector element");
+        }
+        self.type_info
+            .symbols
+            .insert(name, SymbolId::Builtin(Builtin::Vector));
+        Some(self.vector_type(element_type))
+    }
+
+    fn check_push_builtin(&mut self, name: Span, arguments: &[Expr]) -> Option<Type> {
+        if arguments.len() != 2 {
+            for argument in arguments {
+                self.check_expression(argument);
+            }
+            self.error(
+                name,
+                format!(
+                    "builtin `push` expects 2 arguments, found {}",
+                    arguments.len()
+                ),
+            );
+            return None;
+        }
+        let vector_type = self.check_expression(&arguments[0])?;
+        let actual = self.check_expression(&arguments[1]);
+        let Type::Vector(id) = vector_type else {
+            self.error(
+                arguments[0].span,
+                "builtin `push` expects a vector".to_owned(),
+            );
+            return None;
+        };
+        let element = self
+            .type_info
+            .vectors
+            .get(id.0)
+            .map(|vector| vector.element)?;
+        self.require_type(actual, element, arguments[1].span, "push value");
+        self.type_info
+            .symbols
+            .insert(name, SymbolId::Builtin(Builtin::Push));
+        Some(vector_type)
+    }
+
+    fn check_pop_builtin(&mut self, name: Span, arguments: &[Expr]) -> Option<Type> {
+        if arguments.len() != 1 {
+            for argument in arguments {
+                self.check_expression(argument);
+            }
+            self.error(
+                name,
+                format!(
+                    "builtin `pop` expects 1 argument, found {}",
+                    arguments.len()
+                ),
+            );
+            return None;
+        }
+        let vector_type = self.check_expression(&arguments[0])?;
+        let Type::Vector(id) = vector_type else {
+            self.error(
+                arguments[0].span,
+                "builtin `pop` expects a vector".to_owned(),
+            );
+            return None;
+        };
+        let element = self
+            .type_info
+            .vectors
+            .get(id.0)
+            .map(|vector| vector.element)?;
+        self.type_info
+            .symbols
+            .insert(name, SymbolId::Builtin(Builtin::Pop));
+        Some(element)
     }
 
     fn check_binary(
@@ -993,6 +1166,12 @@ impl<'a> Checker<'a> {
                 .get(id.0)
                 .map(|array| format!("[{}; {}]", self.type_text(array.element), array.length))
                 .unwrap_or_else(|| "array".to_owned()),
+            Type::Vector(id) => self
+                .type_info
+                .vectors
+                .get(id.0)
+                .map(|vector| format!("vec<{}>", self.type_text(vector.element)))
+                .unwrap_or_else(|| "vector".to_owned()),
             other => other.to_string(),
         }
     }
@@ -1408,7 +1587,7 @@ mod tests {
         .unwrap_err();
         assert!(errors.iter().any(|error| error
             .message
-            .contains("index assignment requires an array local, found string")));
+            .contains("index assignment requires an array or vector local, found string")));
     }
 
     #[test]
@@ -1486,45 +1665,36 @@ mod tests {
         .unwrap_err();
         assert!(errors.iter().any(|error| error
             .message
-            .contains("index assignment requires an array local, found int")));
+            .contains("index assignment requires an array or vector local, found int")));
     }
 
     #[test]
     fn rejects_struct_fields_that_hold_arrays() {
-        let errors = check_source(
+        check_source(
             "struct Holder { values: [int; 2] }
-             fn main() -> int { return 0; }",
+             fn main() -> int { let holder = Holder { values: [1, 2] }; return holder.values[0]; }",
         )
-        .unwrap_err();
-        assert!(errors.iter().any(|error| error
-            .message
-            .contains("struct fields must be int, bool, or string")));
+        .expect("struct fields may hold fixed arrays");
     }
 
     #[test]
-    fn rejects_nested_and_struct_arrays() {
-        let errors = check_source(
+    fn accepts_nested_and_struct_arrays() {
+        check_source(
             "fn main() -> int {
                 let nested: [[int; 2]; 2] = [[1, 2], [3, 4]];
                 return 0;
             }",
         )
-        .unwrap_err();
-        assert!(errors
-            .iter()
-            .any(|error| error.message.contains("array elements must be int")));
+        .expect("arrays may contain fixed arrays");
 
-        let errors = check_source(
+        check_source(
             "struct Point { x: int }
              fn main() -> int {
                  let points = [Point { x: 1 }];
                  return 0;
              }",
         )
-        .unwrap_err();
-        assert!(errors
-            .iter()
-            .any(|error| error.message.contains("array elements must be int")));
+        .expect("arrays may contain structs");
 
         let errors = check_source(
             "fn main() -> int {
@@ -1537,6 +1707,21 @@ mod tests {
         assert!(errors
             .iter()
             .any(|error| error.message.contains("cannot print an array value")));
+    }
+
+    #[test]
+    fn checks_substring_builtin() {
+        check_source(
+            "fn main() -> int { let value = substring(\"Axle\", 1, 2); print(value); return 0; }",
+        )
+        .expect("substring should type-check");
+
+        let errors =
+            check_source("fn main() -> int { print(substring(\"Axle\", true, 2)); return 0; }")
+                .unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|error| error.message.contains("substring start must be int")));
     }
 
     #[test]

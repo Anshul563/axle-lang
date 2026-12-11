@@ -1,0 +1,18 @@
+struct Inner {
+    value: int,
+}
+
+struct Outer {
+    inner: Inner,
+    values: [int; 2],
+}
+
+fn main() -> int {
+    let inner = Inner { value: 7 };
+    let outer = Outer { inner: inner, values: [1, 2] };
+    let points = [inner, inner];
+    print(outer.inner.value);
+    print(outer.values[1]);
+    print(points[1].value);
+    return 0;
+}

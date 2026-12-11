@@ -2,13 +2,16 @@ use axle_parser::{
     BinaryOperator, Block, Expr, ExprKind, Program, Span, Statement, StatementKind, TypeRef,
     UnaryOperator,
 };
-use axle_types::{ArrayId, Builtin, FunctionId, LocalId, StructId, SymbolId, Type, TypeInfo};
+use axle_types::{
+    ArrayId, Builtin, FunctionId, LocalId, StructId, SymbolId, Type, TypeInfo, VectorId,
+};
 use std::fmt;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IrProgram {
     pub structs: Vec<IrStruct>,
     pub arrays: Vec<IrArray>,
+    pub vectors: Vec<IrVector>,
     pub functions: Vec<IrFunction>,
     pub span: Span,
 }
@@ -31,6 +34,12 @@ pub struct IrArray {
     pub id: ArrayId,
     pub element: Type,
     pub length: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IrVector {
+    pub id: VectorId,
+    pub element: Type,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,6 +147,22 @@ pub enum IrExprKind {
     Length {
         value: Box<IrExpr>,
     },
+    Substring {
+        text: Box<IrExpr>,
+        start: Box<IrExpr>,
+        length: Box<IrExpr>,
+    },
+    VectorLiteral {
+        vector_id: VectorId,
+        elements: Vec<IrExpr>,
+    },
+    Push {
+        vector: Box<IrExpr>,
+        value: Box<IrExpr>,
+    },
+    Pop {
+        vector: Box<IrExpr>,
+    },
     Call {
         function: FunctionId,
         arguments: Vec<IrExpr>,
@@ -225,6 +250,15 @@ pub fn lower(program: &Program, type_info: &TypeInfo) -> Result<IrProgram, Lower
             length: array.length,
         })
         .collect();
+    let vectors = type_info
+        .vectors
+        .iter()
+        .enumerate()
+        .map(|(index, vector)| IrVector {
+            id: VectorId(index),
+            element: vector.element,
+        })
+        .collect();
 
     let functions = program
         .functions
@@ -266,6 +300,7 @@ pub fn lower(program: &Program, type_info: &TypeInfo) -> Result<IrProgram, Lower
     Ok(IrProgram {
         structs,
         arrays,
+        vectors,
         functions,
         span: program.span,
     })
@@ -397,6 +432,73 @@ fn lower_expression(expression: &Expr, type_info: &TypeInfo) -> Result<IrExpr, L
                 };
                 IrExprKind::Length {
                     value: Box::new(lower_expression(argument, type_info)?),
+                }
+            } else if matches!(
+                type_info.symbols.get(name),
+                Some(SymbolId::Builtin(Builtin::Substring))
+            ) {
+                if arguments.len() != 3 {
+                    return Err(LowerError {
+                        span: *name,
+                        message: "builtin `substring` must have exactly 3 arguments",
+                    });
+                }
+                IrExprKind::Substring {
+                    text: Box::new(lower_expression(&arguments[0], type_info)?),
+                    start: Box::new(lower_expression(&arguments[1], type_info)?),
+                    length: Box::new(lower_expression(&arguments[2], type_info)?),
+                }
+            } else if matches!(
+                type_info.symbols.get(name),
+                Some(SymbolId::Builtin(Builtin::Vector))
+            ) {
+                let Type::Vector(vector_id) = type_info
+                    .expression_types
+                    .get(&expression.span)
+                    .copied()
+                    .ok_or(LowerError {
+                        span: expression.span,
+                        message: "vector literal is missing its expression type",
+                    })?
+                else {
+                    return Err(LowerError {
+                        span: expression.span,
+                        message: "vector builtin returned a non-vector type",
+                    });
+                };
+                IrExprKind::VectorLiteral {
+                    vector_id,
+                    elements: arguments
+                        .iter()
+                        .map(|argument| lower_expression(argument, type_info))
+                        .collect::<Result<_, _>>()?,
+                }
+            } else if matches!(
+                type_info.symbols.get(name),
+                Some(SymbolId::Builtin(Builtin::Push))
+            ) {
+                if arguments.len() != 2 {
+                    return Err(LowerError {
+                        span: *name,
+                        message: "builtin `push` must have exactly 2 arguments",
+                    });
+                }
+                IrExprKind::Push {
+                    vector: Box::new(lower_expression(&arguments[0], type_info)?),
+                    value: Box::new(lower_expression(&arguments[1], type_info)?),
+                }
+            } else if matches!(
+                type_info.symbols.get(name),
+                Some(SymbolId::Builtin(Builtin::Pop))
+            ) {
+                if arguments.len() != 1 {
+                    return Err(LowerError {
+                        span: *name,
+                        message: "builtin `pop` must have exactly 1 argument",
+                    });
+                }
+                IrExprKind::Pop {
+                    vector: Box::new(lower_expression(&arguments[0], type_info)?),
                 }
             } else {
                 IrExprKind::Call {

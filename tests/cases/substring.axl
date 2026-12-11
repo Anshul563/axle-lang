@@ -1,0 +1,6 @@
+fn main() -> int {
+    let text = substring("Hello Axle", 6, 4);
+    print(text);
+    print(substring(text, 0, 2));
+    return 0;
+}

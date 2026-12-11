@@ -7,14 +7,15 @@ work.
 
 ## Phase 1 — Data model
 
-- **Structs** (done for flat records): named record types with field access,
-  literals, assignment, copy semantics, deep equality, and value parameters and
-  returns. Nested structs, printing, and arena-managed copies are deferred.
-- **Arrays**: fixed-size stack arrays (`[int; 3]`) with literals, indexing,
-  index assignment, copy semantics, and value parameters and returns are done.
-  Growable arrays backed by the runtime allocator are next.
-- **Richer strings**: concatenation with `+`, `len`, and byte indexing are done.
-  Substring search and a standard string builder remain.
+- **Structs**: nested flat and aggregate fields, field access, literals,
+  assignment, copy semantics, deep equality, and value parameters and returns
+  are done. Struct printing and arena-managed copies remain.
+- **Arrays**: fixed-size arrays, arrays of structs, arrays of fixed arrays,
+  indexing, copy semantics, and value parameters and returns are done.
+  Growable `vec<T>` values are backed by the runtime allocator.
+- **Richer strings**: concatenation with `+`, `len`, byte indexing, and
+  `substring(text, start, length)` are done. Substring search and a full string
+  builder API remain.
 
 ## Phase 2 — Modularity
 
@@ -28,10 +29,13 @@ work.
 
 ## Phase 3 — Runtime and memory
 
-- Per-request memory arenas: create, allocate from, reset/free.
-- Ownership rules for values that escape a function (structs passed by value,
-  arrays, strings).
-- A minimal allocator interface that the standard library and services share.
+- Per-request memory arenas: runtime create, allocate, reset, and destroy
+  primitives exist. Automatic per-request lifetime integration remains.
+- Value ownership: structs and fixed arrays use copy semantics; strings and
+  vectors currently pass heap pointers and require explicit lifetime ownership
+  work. Escape analysis is a compiler diagnostic pass planned before arenas.
+- A minimal allocator interface exists in the C runtime; Axle source calls it
+  indirectly for string and aggregate allocations.
 
 ## Phase 4 — Services
 
@@ -51,20 +55,21 @@ work.
 The first struct and array slices are deliberately small so the rest of the
 pipeline stays sound:
 
-- Struct fields may be `int`, `bool`, or `string` (no nested structs yet).
+- Struct fields may be `int`, `bool`, `string`, structs, or fixed arrays.
 - Structs are values: assignment and `let` copy the fields.
 - Structs work as locals, field reads, field writes, parameters, and returns.
   Parameters and returns copy the record.
 - Struct printing is rejected with an explicit diagnostic. Struct equality is
   supported for matching field types.
-- Arrays have a fixed length and elements of type `int`, `bool`, or `string`.
-  Nested arrays, arrays of structs, and growable arrays are not supported yet.
+- Arrays have a fixed length and may contain `int`, `bool`, `string`, structs,
+  or fixed arrays. Growable `vec<T>` values are runtime-backed.
 - Array values are copied on assignment, parameter passing, and return. Indexes
   are bounds-checked at runtime.
 - Array printing is rejected with an explicit diagnostic. Array equality is
   supported for matching fixed array types.
-- Strings support concatenation, `len`, and single-byte indexing. The builtin
-  `len` also works on fixed-size arrays. Indexes are bounds-checked at runtime.
+- Strings support concatenation, `len`, single-byte indexing, and bounded
+  `substring` copies. The builtin `len` also works on fixed-size arrays and
+  growable vectors. Indexes are bounds-checked at runtime.
 
 ## Current constraints (Phase 2, imports)
 
