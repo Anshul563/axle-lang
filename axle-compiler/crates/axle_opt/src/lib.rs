@@ -10,9 +10,9 @@
 //! * folds `Unary` and `Binary` instructions whose operands are known
 //!   constants (arithmetic and comparisons),
 //! * folds `Phi` instructions whose incoming values are all the same constant,
-//! * propagates a constant into every load of a local that is written exactly
-//!   once (and is not a parameter); the language's definite-assignment rule
-//!   guarantees that the single write dominates all of its loads,
+//! * propagates constants through local memory slots with a forward
+//!   *must*-constant dataflow: a load folds when every path reaching it assigned
+//!   the same constant, including locals written more than once,
 //! * turns a `Branch` with a constant condition into a `Goto`,
 //! * removes unreachable basic blocks, renumbering the survivors so codegen
 //!   still sees contiguous block IDs with the entry at block zero,
@@ -22,8 +22,8 @@
 //!   a backward liveness analysis),
 //! * removes pure instructions whose result is never used.
 //!
-//! General loop cleanup and cross-block dataflow for locals that are written
-//! more than once are intentionally left for later passes.
+//! Loop-invariant code motion and strength reduction are intentionally left for
+//! later passes.
 
 use axle_cfg::{
     BasicBlock, BlockId, CfgFunction, CfgProgram, Constant, Instruction, InstructionKind,
@@ -105,7 +105,7 @@ fn optimize_function(
         changed |= fold_instructions(&mut current, source, stats);
         changed |= fold_branches(&mut current, source, stats)?;
         changed |= prune_unreachable_blocks(&mut current, source, stats)?;
-        changed |= propagate_single_store_locals(&mut current, stats);
+        changed |= propagate_local_constants(&mut current, source, stats);
         changed |= eliminate_dead_stores(&mut current, stats);
         changed |= eliminate_dead_values(&mut current, stats);
 
@@ -278,88 +278,225 @@ fn prune_unreachable_blocks(
     Ok(true)
 }
 
-/// Replaces every load of a local that is written exactly once with the
-/// constant that was written. The type checker guarantees a local cannot be
-/// read before its `let`, so a single write dominates all of its loads; this
-/// makes the rewrite valid regardless of where the write sits in the CFG.
-///
-/// Parameters are excluded because their initial value is supplied by the
-/// caller rather than by a `StoreLocal`.
-fn propagate_single_store_locals(function: &mut CfgFunction, stats: &mut OptimizeStats) -> bool {
-    let parameter_locals: HashSet<LocalId> = function
-        .parameters
+/// A constant value as tracked by the local dataflow. Integers are normalized to
+/// their numeric value so that two `1` literals written in different places
+/// compare equal; strings keep their source span.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LocalValue {
+    Int(i64),
+    Bool(bool),
+    String(Span),
+}
+
+impl LocalValue {
+    fn to_constant(self) -> Constant {
+        match self {
+            Self::Int(value) => Constant::Integer(value),
+            Self::Bool(value) => Constant::Bool(value),
+            Self::String(span) => Constant::StringLiteral(span),
+        }
+    }
+
+    fn matches_type(self, ty: Type) -> bool {
+        matches!(
+            (self, ty),
+            (Self::Int(_), Type::Int)
+                | (Self::Bool(_), Type::Bool)
+                | (Self::String(_), Type::String)
+        )
+    }
+}
+
+fn local_value(constant: &Constant, source: &str) -> Option<LocalValue> {
+    match constant {
+        Constant::Integer(value) => Some(LocalValue::Int(*value)),
+        Constant::IntegerLiteral(span) => {
+            let end = span.offset.checked_add(span.length)?;
+            source
+                .get(span.offset..end)?
+                .parse::<i64>()
+                .ok()
+                .map(LocalValue::Int)
+        }
+        Constant::Bool(value) => Some(LocalValue::Bool(*value)),
+        Constant::StringLiteral(span) => Some(LocalValue::String(*span)),
+    }
+}
+
+fn collect_local_constants(function: &CfgFunction, source: &str) -> HashMap<ValueId, LocalValue> {
+    function
+        .blocks
         .iter()
-        .map(|parameter| parameter.local)
-        .collect();
+        .flat_map(|block| &block.instructions)
+        .filter_map(|instruction| match &instruction.kind {
+            InstructionKind::Constant { result, value, .. } => {
+                local_value(value, source).map(|value| (*result, value))
+            }
+            _ => None,
+        })
+        .collect()
+}
 
-    let mut store_counts: HashMap<LocalId, usize> = HashMap::new();
-    for block in &function.blocks {
-        for instruction in &block.instructions {
-            if let InstructionKind::StoreLocal { local, .. } = &instruction.kind {
-                *store_counts.entry(*local).or_default() += 1;
-            }
-        }
-    }
-
-    let constants = collect_value_constants(function);
-    let mut propagatable: HashMap<LocalId, Constant> = HashMap::new();
-    for block in &function.blocks {
-        for instruction in &block.instructions {
-            let InstructionKind::StoreLocal { local, value } = &instruction.kind else {
-                continue;
-            };
-            if parameter_locals.contains(local) {
-                continue;
-            }
-            if store_counts.get(local).copied().unwrap_or(0) != 1 {
-                continue;
-            }
-            if let Some(constant) = constants.get(value) {
-                propagatable.insert(*local, *constant);
-            }
-        }
-    }
-
-    if propagatable.is_empty() {
+/// Forward *must*-constant analysis over local memory slots.
+///
+/// For each basic block we compute the locals that hold the same known constant
+/// on every path reaching it. A `StoreLocal` sets a local when its value is an
+/// explicit constant; any other store clears it. A block entry keeps only the
+/// locals on which every predecessor agrees. Loads that read a known constant
+/// are then replaced with that constant.
+///
+/// Store values are only taken from existing `Constant` instructions, never from
+/// loads discovered in the same call. That keeps the transfer function monotone,
+/// so the fixed point is easy to reason about; the surrounding pipeline re-runs
+/// this pass after folding, which propagates chains like `let b = a + 1` one
+/// level per iteration.
+fn propagate_local_constants(
+    function: &mut CfgFunction,
+    source: &str,
+    stats: &mut OptimizeStats,
+) -> bool {
+    let block_count = function.blocks.len();
+    if block_count == 0 {
         return false;
     }
 
-    let mut changed = false;
-    for block in &mut function.blocks {
-        for instruction in &mut block.instructions {
-            let InstructionKind::LoadLocal { result, local, ty } = &instruction.kind else {
-                continue;
-            };
-            let (result, local, ty) = (*result, *local, *ty);
-            let Some(constant) = propagatable.get(&local).copied() else {
-                continue;
-            };
-            if !constant_matches_type(&constant, ty) {
-                continue;
-            }
+    let local_types: HashMap<LocalId, Type> = function
+        .locals
+        .iter()
+        .map(|local| (local.id, local.ty))
+        .collect();
+    let value_constants = collect_local_constants(function, source);
 
-            instruction.kind = InstructionKind::Constant {
-                result,
-                ty,
-                value: constant,
-            };
-            stats.propagated_locals += 1;
-            changed = true;
+    let mut predecessors: Vec<Vec<BlockId>> = vec![Vec::new(); block_count];
+    for block in &function.blocks {
+        for successor in terminator_targets(&block.terminator) {
+            if let Some(entry) = predecessors.get_mut(successor.0) {
+                entry.push(block.id);
+            }
         }
     }
 
-    changed
+    let mut in_states: Vec<HashMap<LocalId, LocalValue>> = vec![HashMap::new(); block_count];
+    let mut out_states: Vec<HashMap<LocalId, LocalValue>> = vec![HashMap::new(); block_count];
+
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for index in 0..block_count {
+            let new_in = if BlockId(index) == function.entry {
+                HashMap::new()
+            } else {
+                meet_local_states(&predecessors[index], &out_states)
+            };
+            let new_out = simulate_locals(
+                &function.blocks[index],
+                &new_in,
+                &value_constants,
+                &local_types,
+            );
+
+            if in_states[index] != new_in || out_states[index] != new_out {
+                in_states[index] = new_in;
+                out_states[index] = new_out;
+                changed = true;
+            }
+        }
+    }
+
+    // Replay each block from its fixed-point entry state and rewrite the loads
+    // whose slot is known to hold a constant at that point.
+    let mut rewritten = false;
+    for (index, block) in function.blocks.iter_mut().enumerate() {
+        let mut state = in_states[index].clone();
+        for instruction in &mut block.instructions {
+            match &instruction.kind {
+                InstructionKind::StoreLocal { local, value } => {
+                    update_local_state(&mut state, *local, *value, &value_constants, &local_types);
+                }
+                InstructionKind::LoadLocal { result, local, ty } => {
+                    let (result, local, ty) = (*result, *local, *ty);
+                    let Some(value) = state.get(&local).copied() else {
+                        continue;
+                    };
+                    if !value.matches_type(ty) {
+                        continue;
+                    }
+
+                    instruction.kind = InstructionKind::Constant {
+                        result,
+                        ty,
+                        value: value.to_constant(),
+                    };
+                    stats.propagated_locals += 1;
+                    rewritten = true;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    rewritten
 }
 
-fn constant_matches_type(constant: &Constant, ty: Type) -> bool {
-    matches!(
-        (constant, ty),
-        (
-            Constant::IntegerLiteral(_) | Constant::Integer(_),
-            Type::Int
-        ) | (Constant::Bool(_), Type::Bool)
-            | (Constant::StringLiteral(_), Type::String)
-    )
+fn terminator_targets(terminator: &Terminator) -> Vec<BlockId> {
+    match terminator {
+        Terminator::Goto(target) => vec![*target],
+        Terminator::Branch {
+            then_block,
+            else_block,
+            ..
+        } => vec![*then_block, *else_block],
+        Terminator::Return(_) | Terminator::Unreachable => Vec::new(),
+    }
+}
+
+/// Intersects predecessor states: a local stays known only if every reachable
+/// predecessor maps it to the same constant.
+fn meet_local_states(
+    predecessors: &[BlockId],
+    out_states: &[HashMap<LocalId, LocalValue>],
+) -> HashMap<LocalId, LocalValue> {
+    let Some((first, rest)) = predecessors.split_first() else {
+        return HashMap::new();
+    };
+
+    let mut result = out_states[first.0].clone();
+    for predecessor in rest {
+        result.retain(|local, value| out_states[predecessor.0].get(local) == Some(value));
+    }
+    result
+}
+
+fn simulate_locals(
+    block: &BasicBlock,
+    in_state: &HashMap<LocalId, LocalValue>,
+    value_constants: &HashMap<ValueId, LocalValue>,
+    local_types: &HashMap<LocalId, Type>,
+) -> HashMap<LocalId, LocalValue> {
+    let mut state = in_state.clone();
+    for instruction in &block.instructions {
+        if let InstructionKind::StoreLocal { local, value } = &instruction.kind {
+            update_local_state(&mut state, *local, *value, value_constants, local_types);
+        }
+    }
+    state
+}
+
+fn update_local_state(
+    state: &mut HashMap<LocalId, LocalValue>,
+    local: LocalId,
+    value: ValueId,
+    value_constants: &HashMap<ValueId, LocalValue>,
+    local_types: &HashMap<LocalId, Type>,
+) {
+    match (value_constants.get(&value), local_types.get(&local)) {
+        (Some(constant), Some(ty)) if constant.matches_type(*ty) => {
+            state.insert(local, *constant);
+        }
+        _ => {
+            state.remove(&local);
+        }
+    }
 }
 
 /// Removes stores whose value is never read on any path. Liveness is a backward
@@ -1269,5 +1406,55 @@ mod tests {
                 InstructionKind::LoadLocal { .. }
             )) > 0
         );
+    }
+
+    #[test]
+    fn propagates_a_local_assigned_the_same_constant_on_every_path() {
+        let source = "fn main(flag: bool) -> int {
+            let x = 1;
+            if (flag) { x = 1; } else { x = 1; }
+            return x;
+        }";
+        let (program, stats) = optimize_source(source);
+
+        assert!(stats.propagated_locals >= 1);
+        assert!(value_is_constant(&program, returned_value(&program)).is_some());
+    }
+
+    #[test]
+    fn does_not_propagate_merges_with_disagreeing_constants() {
+        let source = "fn main(flag: bool) -> int {
+            let x = 1;
+            if (flag) { x = 2; } else { x = 3; }
+            return x;
+        }";
+        let (program, stats) = optimize_source(source);
+
+        assert_eq!(stats.propagated_locals, 0);
+        assert!(
+            instruction_count(&program, |kind| matches!(
+                kind,
+                InstructionKind::LoadLocal { .. }
+            )) > 0
+        );
+    }
+
+    #[test]
+    fn propagates_a_constant_rewritten_inside_a_loop() {
+        let source = "fn main() -> int {
+            let x = 1;
+            let i = 0;
+            while (i < 3) {
+                x = 2;
+                print(x);
+                i = i + 1;
+            }
+            return x;
+        }";
+        let (_, stats) = optimize_source(source);
+
+        // The load inside the loop always sees `x = 2`, even though `x` is
+        // written more than once overall.
+        assert!(stats.propagated_locals >= 1);
     }
 }

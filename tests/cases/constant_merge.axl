@@ -1,0 +1,14 @@
+fn main() -> int {
+    let same = 0;
+    let i = 0;
+    while (i < 4) {
+        if (i < 2) {
+            same = 7;
+        } else {
+            same = 7;
+        }
+        print(same);
+        i = i + 1;
+    }
+    return 0;
+}
