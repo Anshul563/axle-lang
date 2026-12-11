@@ -3,7 +3,7 @@ use axle_ir::{
     IrUnaryOperator,
 };
 use axle_parser::Span;
-use axle_types::{FunctionId, LocalId, StructId, Type};
+use axle_types::{ArrayId, FunctionId, LocalId, StructId, Type};
 use std::collections::HashMap;
 use std::fmt;
 
@@ -16,6 +16,7 @@ pub struct ValueId(pub usize);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CfgProgram {
     pub structs: Vec<CfgStruct>,
+    pub arrays: Vec<CfgArray>,
     pub functions: Vec<CfgFunction>,
     pub span: Span,
 }
@@ -31,6 +32,14 @@ pub struct CfgStruct {
 pub struct CfgStructField {
     pub ty: Type,
     pub offset: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CfgArray {
+    pub id: ArrayId,
+    pub element: Type,
+    pub length: usize,
+    pub size: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,6 +128,11 @@ pub enum InstructionKind {
         struct_id: StructId,
         fields: Vec<ValueId>,
     },
+    ArrayLiteral {
+        result: ValueId,
+        array_id: ArrayId,
+        elements: Vec<ValueId>,
+    },
     LoadField {
         result: ValueId,
         base: ValueId,
@@ -128,6 +142,17 @@ pub enum InstructionKind {
     StoreField {
         base: ValueId,
         field: usize,
+        value: ValueId,
+    },
+    LoadIndex {
+        result: ValueId,
+        base: ValueId,
+        index: ValueId,
+        ty: Type,
+    },
+    StoreIndex {
+        base: ValueId,
+        index: ValueId,
         value: ValueId,
     },
     Print {
@@ -195,6 +220,17 @@ pub fn lower(program: &IrProgram) -> Result<CfgProgram, CfgError> {
         })
         .collect();
 
+    let arrays = program
+        .arrays
+        .iter()
+        .map(|array| CfgArray {
+            id: array.id,
+            element: array.element,
+            length: array.length,
+            size: 8 * (array.length as u64),
+        })
+        .collect();
+
     let functions = program
         .functions
         .iter()
@@ -211,6 +247,7 @@ pub fn lower(program: &IrProgram) -> Result<CfgProgram, CfgError> {
         .collect::<Result<_, _>>()?;
     Ok(CfgProgram {
         structs,
+        arrays,
         functions,
         span: program.span,
     })
@@ -436,6 +473,34 @@ impl FunctionBuilder {
                     statement.span,
                 )?;
             }
+            IrStatementKind::IndexAssignment {
+                local,
+                index,
+                value,
+            } => {
+                let ty = self.require_local(*local, statement.span)?;
+                if !matches!(ty, Type::Array(_)) {
+                    return Err(CfgError {
+                        span: statement.span,
+                        message: "index assignment base is not an array local",
+                    });
+                }
+                let base = self.fresh_value();
+                self.emit(
+                    InstructionKind::LoadLocal {
+                        result: base,
+                        local: *local,
+                        ty,
+                    },
+                    statement.span,
+                )?;
+                let index = self.lower_expression(index)?;
+                let value = self.lower_expression(value)?;
+                self.emit(
+                    InstructionKind::StoreIndex { base, index, value },
+                    statement.span,
+                )?;
+            }
             IrStatementKind::Print { value } => {
                 let value = self.lower_expression(value)?;
                 self.emit(InstructionKind::Print { value }, statement.span)?;
@@ -572,6 +637,43 @@ impl FunctionBuilder {
                         base,
                         field: *field,
                         ty: expression.ty,
+                    },
+                    expression.span,
+                )?;
+                Ok(result)
+            }
+            IrExprKind::Index { base, index } => {
+                let base = self.lower_expression(base)?;
+                let index = self.lower_expression(index)?;
+                let result = self.fresh_value();
+                self.emit(
+                    InstructionKind::LoadIndex {
+                        result,
+                        base,
+                        index,
+                        ty: expression.ty,
+                    },
+                    expression.span,
+                )?;
+                Ok(result)
+            }
+            IrExprKind::ArrayLiteral { elements } => {
+                let Type::Array(array_id) = expression.ty else {
+                    return Err(CfgError {
+                        span: expression.span,
+                        message: "array literal does not have an array type",
+                    });
+                };
+                let elements = elements
+                    .iter()
+                    .map(|element| self.lower_expression(element))
+                    .collect::<Result<_, _>>()?;
+                let result = self.fresh_value();
+                self.emit(
+                    InstructionKind::ArrayLiteral {
+                        result,
+                        array_id,
+                        elements,
                     },
                     expression.span,
                 )?;
@@ -939,6 +1041,44 @@ mod tests {
             instructions
                 .iter()
                 .any(|kind| matches!(kind, InstructionKind::StoreField { field: 1, .. }))
+        );
+    }
+
+    #[test]
+    fn lays_out_arrays_and_lowers_index_operations() {
+        let cfg = lower_source(
+            "fn main() -> int {
+                 let xs: [int; 3] = [1, 2, 3];
+                 xs[1] = xs[0] + xs[2];
+                 return xs[1];
+             }",
+        );
+
+        assert_eq!(cfg.arrays.len(), 1);
+        assert_eq!(cfg.arrays[0].size, 24);
+        assert_eq!(cfg.arrays[0].element, Type::Int);
+        assert_eq!(cfg.arrays[0].length, 3);
+
+        let instructions: Vec<&InstructionKind> = cfg.functions[0]
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instructions)
+            .map(|instruction| &instruction.kind)
+            .collect();
+
+        assert!(instructions.iter().any(|kind| matches!(
+            kind,
+            InstructionKind::ArrayLiteral { elements, .. } if elements.len() == 3
+        )));
+        assert!(
+            instructions
+                .iter()
+                .any(|kind| matches!(kind, InstructionKind::LoadIndex { ty: Type::Int, .. }))
+        );
+        assert!(
+            instructions
+                .iter()
+                .any(|kind| matches!(kind, InstructionKind::StoreIndex { .. }))
         );
     }
 }

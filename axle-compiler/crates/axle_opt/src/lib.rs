@@ -84,6 +84,7 @@ pub fn optimize(program: &CfgProgram, source: &str) -> Result<OptimizedProgram, 
     Ok(OptimizedProgram {
         program: CfgProgram {
             structs: program.structs.clone(),
+            arrays: program.arrays.clone(),
             functions,
             span: program.span,
         },
@@ -207,6 +208,9 @@ fn fold_instruction(
         | InstructionKind::StructLiteral { .. }
         | InstructionKind::LoadField { .. }
         | InstructionKind::StoreField { .. }
+        | InstructionKind::ArrayLiteral { .. }
+        | InstructionKind::LoadIndex { .. }
+        | InstructionKind::StoreIndex { .. }
         | InstructionKind::Print { .. } => {}
     }
 
@@ -619,9 +623,12 @@ fn eliminate_dead_values(function: &mut CfgFunction, stats: &mut OptimizeStats) 
                     | InstructionKind::Binary { result, .. }
                     | InstructionKind::Phi { result, .. }
                     | InstructionKind::StructLiteral { result, .. }
-                    | InstructionKind::LoadField { result, .. } => Some(*result),
+                    | InstructionKind::ArrayLiteral { result, .. }
+                    | InstructionKind::LoadField { result, .. }
+                    | InstructionKind::LoadIndex { result, .. } => Some(*result),
                     InstructionKind::StoreLocal { .. }
                     | InstructionKind::StoreField { .. }
+                    | InstructionKind::StoreIndex { .. }
                     | InstructionKind::Call { .. }
                     | InstructionKind::Print { .. } => None,
                 };
@@ -668,11 +675,23 @@ fn collect_used_values(function: &CfgFunction) -> HashSet<ValueId> {
                 InstructionKind::StructLiteral { fields, .. } => {
                     used.extend(fields.iter().copied());
                 }
+                InstructionKind::ArrayLiteral { elements, .. } => {
+                    used.extend(elements.iter().copied());
+                }
                 InstructionKind::LoadField { base, .. } => {
                     used.insert(*base);
                 }
                 InstructionKind::StoreField { base, value, .. } => {
                     used.insert(*base);
+                    used.insert(*value);
+                }
+                InstructionKind::LoadIndex { base, index, .. } => {
+                    used.insert(*base);
+                    used.insert(*index);
+                }
+                InstructionKind::StoreIndex { base, index, value } => {
+                    used.insert(*base);
+                    used.insert(*index);
                     used.insert(*value);
                 }
                 InstructionKind::Constant { .. } | InstructionKind::LoadLocal { .. } => {}
@@ -903,11 +922,25 @@ fn apply_renames(
                         *value = resolve_value(*value, renames)?;
                     }
                 }
+                InstructionKind::ArrayLiteral { elements, .. } => {
+                    for value in elements {
+                        *value = resolve_value(*value, renames)?;
+                    }
+                }
                 InstructionKind::LoadField { base, .. } => {
                     *base = resolve_value(*base, renames)?;
                 }
                 InstructionKind::StoreField { base, value, .. } => {
                     *base = resolve_value(*base, renames)?;
+                    *value = resolve_value(*value, renames)?;
+                }
+                InstructionKind::LoadIndex { base, index, .. } => {
+                    *base = resolve_value(*base, renames)?;
+                    *index = resolve_value(*index, renames)?;
+                }
+                InstructionKind::StoreIndex { base, index, value } => {
+                    *base = resolve_value(*base, renames)?;
+                    *index = resolve_value(*index, renames)?;
                     *value = resolve_value(*value, renames)?;
                 }
                 InstructionKind::Constant { .. } | InstructionKind::LoadLocal { .. } => {}
@@ -1522,6 +1555,52 @@ mod tests {
             instruction_count(&program, |kind| matches!(
                 kind,
                 InstructionKind::StructLiteral { .. }
+            )),
+            0
+        );
+        assert!(stats.removed_dead_stores >= 1);
+        assert!(stats.removed_dead_values >= 1);
+    }
+
+    #[test]
+    fn preserves_array_layouts_index_stores_and_literal_values() {
+        let (program, _) = optimize_source(
+            "fn main() -> int {
+                 let xs: [int; 3] = [1, 2, 3];
+                 xs[1] = 7;
+                 return xs[1];
+             }",
+        );
+
+        assert_eq!(program.arrays.len(), 1);
+        assert_eq!(program.arrays[0].size, 24);
+        assert!(
+            instruction_count(&program, |kind| matches!(
+                kind,
+                InstructionKind::StoreIndex { .. }
+            )) > 0
+        );
+        assert!(
+            instruction_count(&program, |kind| matches!(
+                kind,
+                InstructionKind::ArrayLiteral { .. }
+            )) > 0
+        );
+    }
+
+    #[test]
+    fn removes_unused_array_values() {
+        let (program, stats) = optimize_source(
+            "fn main() -> int {
+                 let unused = [1, 2, 3];
+                 return 0;
+             }",
+        );
+
+        assert_eq!(
+            instruction_count(&program, |kind| matches!(
+                kind,
+                InstructionKind::ArrayLiteral { .. }
             )),
             0
         );

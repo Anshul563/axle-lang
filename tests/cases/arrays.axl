@@ -1,0 +1,27 @@
+fn main() -> int {
+    let xs: [int; 3] = [10, 20, 30];
+    print(xs[0]);
+    xs[2] = xs[0] + xs[1];
+    print(xs[2]);
+
+    let copy = xs;
+    copy[1] = 99;
+    print(xs[1]);
+    print(copy[1]);
+
+    let names = ["Axle", "Lang"];
+    print(names[1]);
+
+    let flags = [true, false];
+    flags[1] = !flags[1];
+    print(flags[1]);
+
+    let i = 0;
+    let total = 0;
+    while (i < 3) {
+        total = total + xs[i];
+        i = i + 1;
+    }
+    print(total);
+    return total;
+}

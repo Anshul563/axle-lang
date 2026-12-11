@@ -57,18 +57,22 @@ pub struct Parameter {
     pub span: Span,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeRef {
     pub kind: TypeKind,
     pub span: Span,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TypeKind {
     Int,
     Bool,
     String,
     Named(Span),
+    Array {
+        element: Box<TypeRef>,
+        length: usize,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,6 +91,7 @@ pub struct Statement {
 pub enum StatementKind {
     Let {
         name: Span,
+        declared_type: Option<TypeRef>,
         initializer: Expr,
     },
     Assignment {
@@ -96,6 +101,11 @@ pub enum StatementKind {
     FieldAssignment {
         base: Span,
         field: Span,
+        value: Expr,
+    },
+    IndexAssignment {
+        base: Span,
+        index: Expr,
         value: Expr,
     },
     Print {
@@ -139,6 +149,13 @@ pub enum ExprKind {
     FieldAccess {
         base: Box<Expr>,
         field: Span,
+    },
+    Index {
+        base: Box<Expr>,
+        index: Box<Expr>,
+    },
+    ArrayLiteral {
+        elements: Vec<Expr>,
     },
     StructLiteral {
         name: Span,
@@ -203,6 +220,7 @@ pub enum ParseErrorKind {
         expected: &'static str,
         found: TokenKind,
     },
+    InvalidArrayLength,
 }
 
 impl fmt::Display for ParseError {
@@ -211,6 +229,9 @@ impl fmt::Display for ParseError {
             ParseErrorKind::Lexical(kind) => write!(formatter, "lexical error: {kind:?}"),
             ParseErrorKind::UnexpectedToken { expected, found } => {
                 write!(formatter, "expected {expected}, found {found:?}")
+            }
+            ParseErrorKind::InvalidArrayLength => {
+                formatter.write_str("array length must be a positive integer")
             }
         }
     }
@@ -234,17 +255,22 @@ pub fn parse(source: &str) -> Result<Program, ParseError> {
         }
     }
 
-    Parser::new(&tokens).parse_program()
+    Parser::new(&tokens, source).parse_program()
 }
 
 struct Parser<'a> {
     tokens: &'a [Token],
+    source: &'a str,
     current: usize,
 }
 
 impl<'a> Parser<'a> {
-    fn new(tokens: &'a [Token]) -> Self {
-        Self { tokens, current: 0 }
+    fn new(tokens: &'a [Token], source: &'a str) -> Self {
+        Self {
+            tokens,
+            source,
+            current: 0,
+        }
     }
 
     fn parse_program(mut self) -> Result<Program, ParseError> {
@@ -351,13 +377,41 @@ impl<'a> Parser<'a> {
 
     fn parse_type(&mut self) -> Result<TypeRef, ParseError> {
         let token = self.current_token();
+        if token.kind == TokenKind::LeftBracket {
+            let start = self.advance();
+            let element = self.parse_type()?;
+            self.expect(TokenKind::Semicolon, "`;`")?;
+            let length_token = self.expect(TokenKind::IntLiteral, "array length")?;
+            let length = length_token
+                .text(self.source)
+                .parse::<usize>()
+                .ok()
+                .filter(|length| *length > 0)
+                .ok_or_else(|| ParseError {
+                    kind: ParseErrorKind::InvalidArrayLength,
+                    span: token_span(&length_token),
+                    line: length_token.line,
+                    column: length_token.column,
+                })?;
+            let end = self.expect(TokenKind::RightBracket, "`]`")?;
+            return Ok(TypeRef {
+                kind: TypeKind::Array {
+                    element: Box::new(element),
+                    length,
+                },
+                span: Span::cover(token_span(&start), token_span(&end)),
+            });
+        }
+
         let kind = match token.kind {
             TokenKind::Int => TypeKind::Int,
             TokenKind::Bool => TypeKind::Bool,
             TokenKind::String => TypeKind::String,
             TokenKind::Identifier => TypeKind::Named(token_span(&token)),
             _ => {
-                return Err(self.unexpected("type (`int`, `bool`, `string`, or a struct name)"));
+                return Err(self.unexpected(
+                    "type (`int`, `bool`, `string`, `[element; length]`, or a struct name)",
+                ));
             }
         };
         self.advance();
@@ -398,6 +452,7 @@ impl<'a> Parser<'a> {
             {
                 self.parse_field_assignment()
             }
+            TokenKind::Identifier if self.index_assignment_ahead() => self.parse_index_assignment(),
             _ => self.parse_expression_statement(),
         }
     }
@@ -405,6 +460,11 @@ impl<'a> Parser<'a> {
     fn parse_let_statement(&mut self) -> Result<Statement, ParseError> {
         let start = self.advance();
         let name = self.expect(TokenKind::Identifier, "binding name")?;
+        let declared_type = if self.take_if(TokenKind::Colon) {
+            Some(self.parse_type()?)
+        } else {
+            None
+        };
         self.expect(TokenKind::Equal, "`=`")?;
         let initializer = self.parse_expression()?;
         let end = self.expect(TokenKind::Semicolon, "`;`")?;
@@ -412,6 +472,7 @@ impl<'a> Parser<'a> {
             span: Span::cover(token_span(&start), token_span(&end)),
             kind: StatementKind::Let {
                 name: token_span(&name),
+                declared_type,
                 initializer,
             },
         })
@@ -444,6 +505,48 @@ impl<'a> Parser<'a> {
                 value,
             },
         })
+    }
+
+    fn parse_index_assignment(&mut self) -> Result<Statement, ParseError> {
+        let base = self.expect(TokenKind::Identifier, "binding name")?;
+        let start = token_span(&base);
+        self.expect(TokenKind::LeftBracket, "`[`")?;
+        let index = self.parse_expression()?;
+        self.expect(TokenKind::RightBracket, "`]`")?;
+        self.expect(TokenKind::Equal, "`=`")?;
+        let value = self.parse_expression()?;
+        let end = self.expect(TokenKind::Semicolon, "`;`")?;
+        Ok(Statement {
+            span: Span::cover(start, token_span(&end)),
+            kind: StatementKind::IndexAssignment {
+                base: start,
+                index,
+                value,
+            },
+        })
+    }
+
+    fn index_assignment_ahead(&self) -> bool {
+        if self.peek_token(1).kind != TokenKind::LeftBracket {
+            return false;
+        }
+
+        let mut depth = 0usize;
+        let mut distance = 1usize;
+        loop {
+            match self.peek_token(distance).kind {
+                TokenKind::LeftBracket => depth += 1,
+                TokenKind::RightBracket => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return self.peek_token(distance + 1).kind == TokenKind::Equal;
+                    }
+                }
+                TokenKind::Eof => return false,
+                _ => {}
+            }
+            distance += 1;
+        }
     }
 
     fn parse_print_statement(&mut self) -> Result<Statement, ParseError> {
@@ -602,16 +705,35 @@ impl<'a> Parser<'a> {
 
     fn parse_primary(&mut self) -> Result<Expr, ParseError> {
         let mut expression = self.parse_atom()?;
-        while self.take_if(TokenKind::Dot) {
-            let field = self.expect(TokenKind::Identifier, "field name")?;
-            let span = Span::cover(expression.span, token_span(&field));
-            expression = Expr {
-                kind: ExprKind::FieldAccess {
-                    base: Box::new(expression),
-                    field: token_span(&field),
-                },
-                span,
-            };
+        loop {
+            match self.current_token().kind {
+                TokenKind::Dot => {
+                    self.advance();
+                    let field = self.expect(TokenKind::Identifier, "field name")?;
+                    let span = Span::cover(expression.span, token_span(&field));
+                    expression = Expr {
+                        kind: ExprKind::FieldAccess {
+                            base: Box::new(expression),
+                            field: token_span(&field),
+                        },
+                        span,
+                    };
+                }
+                TokenKind::LeftBracket => {
+                    self.advance();
+                    let index = self.parse_expression()?;
+                    let end = self.expect(TokenKind::RightBracket, "`]`")?;
+                    let span = Span::cover(expression.span, token_span(&end));
+                    expression = Expr {
+                        kind: ExprKind::Index {
+                            base: Box::new(expression),
+                            index: Box::new(index),
+                        },
+                        span,
+                    };
+                }
+                _ => break,
+            }
         }
         Ok(expression)
     }
@@ -619,6 +741,26 @@ impl<'a> Parser<'a> {
     fn parse_atom(&mut self) -> Result<Expr, ParseError> {
         let token = self.current_token();
         match token.kind {
+            TokenKind::LeftBracket => {
+                let start = self.advance();
+                let mut elements = Vec::new();
+                if !self.check(TokenKind::RightBracket) {
+                    loop {
+                        elements.push(self.parse_expression()?);
+                        if !self.take_if(TokenKind::Comma) {
+                            break;
+                        }
+                        if self.check(TokenKind::RightBracket) {
+                            break;
+                        }
+                    }
+                }
+                let end = self.expect(TokenKind::RightBracket, "`]`")?;
+                Ok(Expr {
+                    kind: ExprKind::ArrayLiteral { elements },
+                    span: Span::cover(token_span(&start), token_span(&end)),
+                })
+            }
             TokenKind::IntLiteral => {
                 self.advance();
                 let literal = token_span(&token);
@@ -942,6 +1084,52 @@ mod tests {
             panic!("expected return statement");
         };
         assert!(matches!(value.kind, ExprKind::FieldAccess { .. }));
+    }
+
+    #[test]
+    fn parses_array_types_literals_indexing_and_assignment() {
+        let program = parse(
+            "fn main() -> int {
+                 let xs: [int; 3] = [1, 2, 3];
+                 xs[1] = xs[0] + xs[2];
+                 return xs[1];
+             }",
+        )
+        .unwrap();
+
+        let statements = &program.functions[0].body.statements;
+        let StatementKind::Let {
+            declared_type: Some(declared_type),
+            initializer,
+            ..
+        } = &statements[0].kind
+        else {
+            panic!("expected let with a declared array type");
+        };
+        assert!(matches!(
+            declared_type.kind,
+            super::TypeKind::Array { length: 3, .. }
+        ));
+        let ExprKind::ArrayLiteral { elements } = &initializer.kind else {
+            panic!("expected array literal");
+        };
+        assert_eq!(elements.len(), 3);
+
+        let StatementKind::IndexAssignment { index, .. } = &statements[1].kind else {
+            panic!("expected index assignment");
+        };
+        assert!(matches!(index.kind, ExprKind::IntegerLiteral { .. }));
+
+        let StatementKind::Return { value } = &statements[2].kind else {
+            panic!("expected return statement");
+        };
+        assert!(matches!(value.kind, ExprKind::Index { .. }));
+    }
+
+    #[test]
+    fn rejects_zero_length_array_types() {
+        let error = parse("fn main() -> int { let xs: [int; 0] = [1]; return 0; }").unwrap_err();
+        assert_eq!(error.kind, ParseErrorKind::InvalidArrayLength);
     }
 
     #[test]

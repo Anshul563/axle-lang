@@ -11,8 +11,9 @@ work.
   literals, assignment, and copy semantics. Struct parameters/returns, nested
   structs, printing, and equality are deferred until the calling convention and
   runtime representation are designed.
-- **Arrays**: fixed-size stack arrays first, then a growable array type backed
-  by the runtime allocator.
+- **Arrays**: fixed-size stack arrays (`[int; 3]`) with literals, indexing,
+  index assignment, and copy semantics are done. Growable arrays backed by the
+  runtime allocator are next.
 - **Richer strings**: concatenation, indexing, substring search, and a standard
   string builder.
 
@@ -43,10 +44,10 @@ work.
 - Debug information, optimization levels, and additional targets.
 - Fuzzing, property tests, and performance benchmarks.
 
-## Current constraints (Phase 1, structs)
+## Current constraints (Phase 1, structs and arrays)
 
-The first struct slice is deliberately small so the rest of the pipeline stays
-sound:
+The first struct and array slices are deliberately small so the rest of the
+pipeline stays sound:
 
 - Struct fields may be `int`, `bool`, or `string` (no nested structs yet).
 - Structs are values: assignment and `let` copy the fields.
@@ -54,3 +55,8 @@ sound:
 - Struct parameters, struct returns, struct printing, and struct equality are
   rejected with explicit diagnostics until the calling convention and runtime
   representation are designed in Phase 3.
+- Arrays have a fixed length and elements of type `int`, `bool`, or `string`.
+  Nested arrays, arrays of structs, and growable arrays are not supported yet.
+- Array values are copied on assignment. Indexes are not bounds-checked.
+- Array parameters, returns, printing, and equality are rejected like their
+  struct counterparts.

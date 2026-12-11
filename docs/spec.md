@@ -14,13 +14,19 @@ functions, control flow, comments, and printing.
 - A struct is a named record declared with `struct Name { ... }`. Its fields
   have type `int`, `bool`, or `string` in this version. Struct values are copied
   on assignment and can be read and written field by field.
+- An array has a fixed length and a spelled type: `[int; 3]` is an array of
+  three `int` values. Elements may be `int`, `bool`, or `string`; arrays of
+  arrays and arrays of structs are not supported in this version. Array values
+  are copied on assignment, and indexing does not check bounds.
 
 ## Bindings and statements
 
 `let name = expression;` creates a mutable local binding. Its type is inferred
-from the initializer. Reassign an existing local with `name = expression;`.
-A struct field is assigned with `name.field = expression;`.
-Statements end with `;`, including `return` and `print`.
+from the initializer. `let name: type = expression;` declares the type
+explicitly. Reassign an existing local with `name = expression;`, a struct field
+with `name.field = expression;`, and an array element with
+`name[index] = expression;`. Statements end with `;`, including `return` and
+`print`.
 
 Functions are declared at the top level, have typed parameters and an explicit
 return type, and use `{ ... }` blocks. `if` and `while` conditions are enclosed
@@ -46,8 +52,11 @@ local name twice.
   Returned values must match the function's declared return type.
 - A struct literal must name every field exactly once; each value must match the
   declared field type. Reading an unknown field is an error.
-- Struct values cannot be printed, compared with `==`/`!=`, passed as function
-  arguments, or returned from functions in this version.
+- An array literal must contain at least one value; all values must have the
+  same element type. The declared length must match the literal length. Indexes
+  must be `int` values.
+- Struct and array values cannot be printed, compared with `==`/`!=`, passed as
+  function arguments, or returned from functions in this version.
 - Every function must return a value on every path. An `if` is guaranteed to
   return only when it has an `else` and both branches return. A `while` loop
   does not guarantee a return.
@@ -59,8 +68,9 @@ The grammar below is EBNF. Terminals in quotes are literal text; `IDENT`,
 may appear between tokens. Function calls are restricted to a named function,
 and their optional argument-list parentheses distinguish calls from variables
 with one token of lookahead. At the start of a statement, an `IDENT` followed
-by `=` is an assignment; otherwise it starts an expression statement. This
-distinction needs at most two tokens of lookahead and no token rewind.
+by `=`, `.field =`, or `[index] =` is an assignment; otherwise it starts an
+expression statement. This distinction uses bounded lookahead and no token
+rewind.
 
 ```ebnf
 program          = { struct_declaration | function } ;
@@ -70,20 +80,22 @@ struct_field     = IDENT, ":", type ;
 function         = "fn", IDENT, "(", [ parameters ], ")", "->", type, block ;
 parameters       = parameter, { ",", parameter } ;
 parameter        = IDENT, ":", type ;
-type             = "int" | "bool" | "string" | IDENT ;
+type             = "int" | "bool" | "string" | IDENT | "[", type, ";", INT_LITERAL, "]" ;
 
 block            = "{", { statement }, "}" ;
 statement        = let_statement
                  | assignment
                  | field_assignment
+                 | index_assignment
                  | print_statement
                  | if_statement
                  | while_statement
                  | return_statement
                  | expression_statement ;
-let_statement    = "let", IDENT, "=", expression, ";" ;
+let_statement    = "let", IDENT, [ ":", type ], "=", expression, ";" ;
 assignment       = IDENT, "=", expression, ";" ;
 field_assignment = IDENT, ".", IDENT, "=", expression, ";" ;
+index_assignment = IDENT, "[", expression, "]", "=", expression, ";" ;
 print_statement  = "print", "(", expression, ")", ";" ;
 if_statement     = "if", "(", expression, ")", block,
                    [ "else", block ] ;
@@ -99,16 +111,18 @@ comparison       = additive, { ( "<" | "<=" | ">" | ">=" ), additive } ;
 additive         = multiplicative, { ( "+" | "-" ), multiplicative } ;
 multiplicative   = unary, { ( "*" | "/" | "%" ), unary } ;
 unary            = ( "!" | "-" ), unary | primary ;
-primary          = atom, { ".", IDENT } ;
+primary          = atom, { ( ".", IDENT ) | ( "[", expression, "]" ) } ;
 atom             = INT_LITERAL
                  | STRING_LITERAL
                  | "true"
                  | "false"
                  | IDENT, [ "(", [ arguments ], ")" ]
                  | IDENT, "{", [ struct_initializers ], "}"
+                 | "[", [ array_elements ], "]"
                  | "(", expression, ")" ;
 struct_initializers = struct_initializer, { ",", struct_initializer }, [ "," ] ;
 struct_initializer  = IDENT, ":", expression ;
+array_elements   = expression, { ",", expression }, [ "," ] ;
 arguments        = expression, { ",", expression } ;
 ```
 
@@ -120,7 +134,7 @@ Keywords: `fn`, `struct`, `let`, `if`, `else`, `while`, `return`, `print`,
 Operators: `+`, `-`, `*`, `/`, `%`, `!`, `=`, `==`, `!=`, `<`, `<=`, `>`, `>=`,
 `&&`, `||`, `->`.
 
-Punctuation: `(`, `)`, `{`, `}`, `,`, `.`, `:`, `;`.
+Punctuation: `(`, `)`, `{`, `}`, `[`, `]`, `,`, `.`, `:`, `;`.
 
 ## Operator precedence
 
@@ -237,8 +251,25 @@ fn main() -> int {
 }
 ```
 
+### Arrays
+
+```axl
+fn main() -> int {
+    let values: [int; 3] = [10, 20, 30];
+    values[1] = values[0] + values[2];
+    let copy = values;
+    copy[0] = 99;
+    print(values[0]);
+    print(copy[0]);
+
+    let names = ["Axle", "Lang"];
+    print(names[1]);
+    return 0;
+}
+```
+
 ## Future features
 
-Modules, nested structs, struct function arguments and returns, per-request
-memory arenas, async, and HTTP routing are planned.
+Modules, nested structs, struct and array function arguments and returns,
+growable arrays, per-request memory arenas, async, and HTTP routing are planned
 for future versions and are not designed by this specification.

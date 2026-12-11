@@ -2,12 +2,13 @@ use axle_parser::{
     BinaryOperator, Block, Expr, ExprKind, Program, Span, Statement, StatementKind, TypeRef,
     UnaryOperator,
 };
-use axle_types::{FunctionId, LocalId, StructId, SymbolId, Type, TypeInfo};
+use axle_types::{ArrayId, FunctionId, LocalId, StructId, SymbolId, Type, TypeInfo};
 use std::fmt;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IrProgram {
     pub structs: Vec<IrStruct>,
+    pub arrays: Vec<IrArray>,
     pub functions: Vec<IrFunction>,
     pub span: Span,
 }
@@ -23,6 +24,13 @@ pub struct IrStruct {
 pub struct IrStructField {
     pub name: Span,
     pub ty: Type,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IrArray {
+    pub id: ArrayId,
+    pub element: Type,
+    pub length: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,6 +78,11 @@ pub enum IrStatementKind {
         field: usize,
         value: IrExpr,
     },
+    IndexAssignment {
+        local: LocalId,
+        index: IrExpr,
+        value: IrExpr,
+    },
     Print {
         value: IrExpr,
     },
@@ -110,6 +123,13 @@ pub enum IrExprKind {
     FieldAccess {
         base: Box<IrExpr>,
         field: usize,
+    },
+    Index {
+        base: Box<IrExpr>,
+        index: Box<IrExpr>,
+    },
+    ArrayLiteral {
+        elements: Vec<IrExpr>,
     },
     StructLiteral {
         struct_id: StructId,
@@ -180,7 +200,7 @@ pub fn lower(program: &Program, type_info: &TypeInfo) -> Result<IrProgram, Lower
                 .map(|field| {
                     Ok(IrStructField {
                         name: field.name,
-                        ty: lower_type(type_info, field.ty)?,
+                        ty: lower_type(type_info, &field.ty)?,
                     })
                 })
                 .collect::<Result<_, LowerError>>()?;
@@ -191,6 +211,17 @@ pub fn lower(program: &Program, type_info: &TypeInfo) -> Result<IrProgram, Lower
             })
         })
         .collect::<Result<_, LowerError>>()?;
+
+    let arrays = type_info
+        .arrays
+        .iter()
+        .enumerate()
+        .map(|(index, array)| IrArray {
+            id: ArrayId(index),
+            element: array.element,
+            length: array.length,
+        })
+        .collect();
 
     let functions = program
         .functions
@@ -212,7 +243,7 @@ pub fn lower(program: &Program, type_info: &TypeInfo) -> Result<IrProgram, Lower
                     Ok(IrParameter {
                         id: local_id(type_info, parameter.name)?,
                         name: parameter.name,
-                        ty: lower_type(type_info, parameter.ty)?,
+                        ty: lower_type(type_info, &parameter.ty)?,
                         span: parameter.span,
                     })
                 })
@@ -222,7 +253,7 @@ pub fn lower(program: &Program, type_info: &TypeInfo) -> Result<IrProgram, Lower
                 id,
                 name: function.name,
                 parameters,
-                return_type: lower_type(type_info, function.return_type)?,
+                return_type: lower_type(type_info, &function.return_type)?,
                 body: lower_block(&function.body, type_info)?,
                 span: function.span,
             })
@@ -231,6 +262,7 @@ pub fn lower(program: &Program, type_info: &TypeInfo) -> Result<IrProgram, Lower
 
     Ok(IrProgram {
         structs,
+        arrays,
         functions,
         span: program.span,
     })
@@ -250,7 +282,9 @@ fn lower_block(block: &Block, type_info: &TypeInfo) -> Result<IrBlock, LowerErro
 
 fn lower_statement(statement: &Statement, type_info: &TypeInfo) -> Result<IrStatement, LowerError> {
     let kind = match &statement.kind {
-        StatementKind::Let { name, initializer } => IrStatementKind::Let {
+        StatementKind::Let {
+            name, initializer, ..
+        } => IrStatementKind::Let {
             local: local_id(type_info, *name)?,
             initializer: lower_expression(initializer, type_info)?,
         },
@@ -261,6 +295,11 @@ fn lower_statement(statement: &Statement, type_info: &TypeInfo) -> Result<IrStat
         StatementKind::FieldAssignment { base, field, value } => IrStatementKind::FieldAssignment {
             local: local_id(type_info, *base)?,
             field: field_index(type_info, *field)?,
+            value: lower_expression(value, type_info)?,
+        },
+        StatementKind::IndexAssignment { base, index, value } => IrStatementKind::IndexAssignment {
+            local: local_id(type_info, *base)?,
+            index: lower_expression(index, type_info)?,
             value: lower_expression(value, type_info)?,
         },
         StatementKind::Print { value } => IrStatementKind::Print {
@@ -304,6 +343,16 @@ fn lower_expression(expression: &Expr, type_info: &TypeInfo) -> Result<IrExpr, L
         ExprKind::FieldAccess { base, field } => IrExprKind::FieldAccess {
             base: Box::new(lower_expression(base, type_info)?),
             field: field_index(type_info, *field)?,
+        },
+        ExprKind::Index { base, index } => IrExprKind::Index {
+            base: Box::new(lower_expression(base, type_info)?),
+            index: Box::new(lower_expression(index, type_info)?),
+        },
+        ExprKind::ArrayLiteral { elements } => IrExprKind::ArrayLiteral {
+            elements: elements
+                .iter()
+                .map(|element| lower_expression(element, type_info))
+                .collect::<Result<_, _>>()?,
         },
         ExprKind::StructLiteral { name, fields } => {
             let struct_id = struct_id(type_info, *name)?;
@@ -425,7 +474,7 @@ fn local_id(type_info: &TypeInfo, span: Span) -> Result<LocalId, LowerError> {
     }
 }
 
-fn lower_type(type_info: &TypeInfo, type_ref: TypeRef) -> Result<Type, LowerError> {
+fn lower_type(type_info: &TypeInfo, type_ref: &TypeRef) -> Result<Type, LowerError> {
     type_info
         .type_refs
         .get(&type_ref.span)
@@ -599,6 +648,54 @@ mod tests {
         } = &statements[2].kind
         else {
             panic!("expected a field access return value");
+        };
+    }
+
+    #[test]
+    fn lowers_array_types_literals_indexing_and_assignment() {
+        let ir = lower_source(
+            "fn main() -> int {
+                 let xs: [int; 3] = [1, 2, 3];
+                 xs[1] = xs[0] + xs[2];
+                 return xs[1];
+             }",
+        );
+
+        assert_eq!(ir.arrays.len(), 1);
+        assert_eq!(ir.arrays[0].element, Type::Int);
+        assert_eq!(ir.arrays[0].length, 3);
+
+        let statements = &ir.functions[0].body.statements;
+        let IrStatementKind::Let {
+            initializer:
+                IrExpr {
+                    kind: IrExprKind::ArrayLiteral { elements },
+                    ty: Type::Array(array_id),
+                    ..
+                },
+            ..
+        } = &statements[0].kind
+        else {
+            panic!("expected an array literal initializer");
+        };
+        assert_eq!(*array_id, super::ArrayId(0));
+        assert_eq!(elements.len(), 3);
+
+        let IrStatementKind::IndexAssignment { index, .. } = &statements[1].kind else {
+            panic!("expected an index assignment");
+        };
+        assert!(matches!(index.kind, IrExprKind::IntegerLiteral { .. }));
+
+        let IrStatementKind::Return {
+            value:
+                IrExpr {
+                    kind: IrExprKind::Index { .. },
+                    ty: Type::Int,
+                    ..
+                },
+        } = &statements[2].kind
+        else {
+            panic!("expected an index return value");
         };
     }
 }

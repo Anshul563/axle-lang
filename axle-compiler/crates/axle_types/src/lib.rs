@@ -8,12 +8,16 @@ use std::fmt;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct StructId(pub usize);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ArrayId(pub usize);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Type {
     Int,
     Bool,
     String,
     Struct(StructId),
+    Array(ArrayId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -41,6 +45,12 @@ pub struct StructDefinition {
     pub fields: Vec<StructFieldDefinition>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArrayDefinition {
+    pub element: Type,
+    pub length: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TypeInfo {
     pub expression_types: HashMap<Span, Type>,
@@ -49,6 +59,8 @@ pub struct TypeInfo {
     pub type_refs: HashMap<Span, Type>,
     /// Struct declarations in `StructId` order.
     pub structs: Vec<StructDefinition>,
+    /// Array types in `ArrayId` order. Identical arrays share an ID.
+    pub arrays: Vec<ArrayDefinition>,
     /// Resolves each struct-field name occurrence to its struct and field index.
     pub field_resolutions: HashMap<Span, (StructId, usize)>,
 }
@@ -60,6 +72,7 @@ impl fmt::Display for Type {
             Self::Bool => "bool",
             Self::String => "string",
             Self::Struct(_) => "struct",
+            Self::Array(_) => "array",
         };
         formatter.write_str(name)
     }
@@ -161,8 +174,8 @@ impl<'a> Checker<'a> {
                 if !names.insert(field_name.clone()) {
                     self.error(field.name, format!("duplicate field `{field_name}`"));
                 }
-                let ty = self.resolve_type_ref(field.ty).unwrap_or(Type::Int);
-                if matches!(ty, Type::Struct(_)) {
+                let ty = self.resolve_type_ref(&field.ty).unwrap_or(Type::Int);
+                if matches!(ty, Type::Struct(_) | Type::Array(_)) {
                     self.error(
                         field.ty.span,
                         "struct fields must be int, bool, or string in this version".to_owned(),
@@ -187,10 +200,10 @@ impl<'a> Checker<'a> {
             let parameters: Vec<Type> = function
                 .parameters
                 .iter()
-                .map(|parameter| self.resolve_type_ref(parameter.ty).unwrap_or(Type::Int))
+                .map(|parameter| self.resolve_type_ref(&parameter.ty).unwrap_or(Type::Int))
                 .collect();
             let return_type = self
-                .resolve_type_ref(function.return_type)
+                .resolve_type_ref(&function.return_type)
                 .unwrap_or(Type::Int);
             for (parameter, ty) in function.parameters.iter().zip(parameters.iter().copied()) {
                 if matches!(ty, Type::Struct(_)) {
@@ -199,11 +212,23 @@ impl<'a> Checker<'a> {
                         "struct parameters are not supported yet".to_owned(),
                     );
                 }
+                if matches!(ty, Type::Array(_)) {
+                    self.error(
+                        parameter.ty.span,
+                        "array parameters are not supported yet".to_owned(),
+                    );
+                }
             }
             if matches!(return_type, Type::Struct(_)) {
                 self.error(
                     function.return_type.span,
                     "struct return types are not supported yet".to_owned(),
+                );
+            }
+            if matches!(return_type, Type::Array(_)) {
+                self.error(
+                    function.return_type.span,
+                    "array return types are not supported yet".to_owned(),
                 );
             }
             let signature = FunctionSignature {
@@ -227,26 +252,55 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn resolve_type_ref(&mut self, type_ref: TypeRef) -> Option<Type> {
-        let ty = match type_ref.kind {
+    fn resolve_type_ref(&mut self, type_ref: &TypeRef) -> Option<Type> {
+        let ty = match &type_ref.kind {
             TypeKind::Int => Some(Type::Int),
             TypeKind::Bool => Some(Type::Bool),
             TypeKind::String => Some(Type::String),
             TypeKind::Named(name) => {
-                let text = self.text(name).to_owned();
+                let text = self.text(*name).to_owned();
                 match self.structs.get(&text).copied() {
                     Some(id) => Some(Type::Struct(id)),
                     None => {
-                        self.error(name, format!("unknown type `{text}`"));
+                        self.error(*name, format!("unknown type `{text}`"));
                         None
                     }
                 }
             }
+            TypeKind::Array { element, length } => match self.resolve_type_ref(element) {
+                Some(Type::Int) => Some(self.array_type(Type::Int, *length)),
+                Some(Type::Bool) => Some(self.array_type(Type::Bool, *length)),
+                Some(Type::String) => Some(self.array_type(Type::String, *length)),
+                Some(_) => {
+                    self.error(
+                        type_ref.span,
+                        "array elements must be int, bool, or string in this version".to_owned(),
+                    );
+                    None
+                }
+                None => None,
+            },
         };
         if let Some(ty) = ty {
             self.type_info.type_refs.insert(type_ref.span, ty);
         }
         ty
+    }
+
+    fn array_type(&mut self, element: Type, length: usize) -> Type {
+        if let Some(index) = self
+            .type_info
+            .arrays
+            .iter()
+            .position(|array| array.element == element && array.length == length)
+        {
+            return Type::Array(ArrayId(index));
+        }
+        let id = ArrayId(self.type_info.arrays.len());
+        self.type_info
+            .arrays
+            .push(ArrayDefinition { element, length });
+        Type::Array(id)
     }
 
     fn check_function(&mut self, function: &Function) {
@@ -322,8 +376,28 @@ impl<'a> Checker<'a> {
 
     fn check_statement(&mut self, statement: &Statement) {
         match &statement.kind {
-            StatementKind::Let { name, initializer } => {
+            StatementKind::Let {
+                name,
+                declared_type,
+                initializer,
+            } => {
+                let declared = declared_type
+                    .as_ref()
+                    .and_then(|declared| self.resolve_type_ref(declared));
                 let initializer_type = self.check_expression(initializer);
+                let ty = match (declared, initializer_type) {
+                    (Some(declared), Some(actual)) => {
+                        self.require_type(
+                            Some(actual),
+                            declared,
+                            initializer.span,
+                            "initializer value",
+                        );
+                        Some(declared)
+                    }
+                    (Some(declared), None) => Some(declared),
+                    (None, actual) => actual,
+                };
                 let name_text = self.text(*name).to_owned();
                 let is_duplicate = self
                     .scopes
@@ -332,7 +406,7 @@ impl<'a> Checker<'a> {
 
                 if is_duplicate {
                     self.error(*name, format!("duplicate local `{name_text}`"));
-                } else if let Some(ty) = initializer_type {
+                } else if let Some(ty) = ty {
                     let id = LocalId(self.next_local_id);
                     self.next_local_id += 1;
                     self.scopes
@@ -399,10 +473,42 @@ impl<'a> Checker<'a> {
                     ),
                 }
             }
+            StatementKind::IndexAssignment { base, index, value } => {
+                let base_text = self.text(*base).to_owned();
+                let index_type = self.check_expression(index);
+                self.require_type(index_type, Type::Int, index.span, "array index");
+                let value_type = self.check_expression(value);
+                let Some(local) = self.find_local(&base_text) else {
+                    self.error(*base, format!("unknown local `{base_text}`"));
+                    return;
+                };
+                self.type_info
+                    .symbols
+                    .insert(*base, SymbolId::Local(local.id));
+                let Type::Array(id) = local.ty else {
+                    self.error(
+                        *base,
+                        format!(
+                            "index assignment requires an array local, found {}",
+                            self.type_text(local.ty)
+                        ),
+                    );
+                    return;
+                };
+                if let Some(array) = self.type_info.arrays.get(id.0).copied() {
+                    self.require_type(value_type, array.element, value.span, "array element value");
+                }
+            }
             StatementKind::Print { value } => {
                 let value_type = self.check_expression(value);
-                if matches!(value_type, Some(Type::Struct(_))) {
-                    self.error(value.span, "cannot print a struct value".to_owned());
+                match value_type {
+                    Some(Type::Struct(_)) => {
+                        self.error(value.span, "cannot print a struct value".to_owned());
+                    }
+                    Some(Type::Array(_)) => {
+                        self.error(value.span, "cannot print an array value".to_owned());
+                    }
+                    _ => {}
                 }
             }
             StatementKind::If {
@@ -468,6 +574,10 @@ impl<'a> Checker<'a> {
                 }
             }
             ExprKind::FieldAccess { base, field } => self.check_field_access(base, *field),
+            ExprKind::Index { base, index } => self.check_index(base, index),
+            ExprKind::ArrayLiteral { elements } => {
+                self.check_array_literal(expression.span, elements)
+            }
             ExprKind::StructLiteral { name, fields } => self.check_struct_literal(*name, fields),
             ExprKind::Call { name, arguments } => self.check_call(*name, arguments),
             ExprKind::Unary { operator, operand } => {
@@ -497,6 +607,62 @@ impl<'a> Checker<'a> {
             self.type_info.expression_types.insert(expression.span, ty);
         }
         ty
+    }
+
+    fn check_index(&mut self, base: &Expr, index: &Expr) -> Option<Type> {
+        let base_type = self.check_expression(base);
+        let index_type = self.check_expression(index);
+        self.require_type(index_type, Type::Int, index.span, "array index");
+
+        match base_type {
+            Some(Type::Array(id)) => self.type_info.arrays.get(id.0).map(|array| array.element),
+            Some(other) => {
+                self.error(
+                    base.span,
+                    format!(
+                        "indexing requires an array, found {}",
+                        self.type_text(other)
+                    ),
+                );
+                None
+            }
+            None => None,
+        }
+    }
+
+    fn check_array_literal(&mut self, span: Span, elements: &[Expr]) -> Option<Type> {
+        let Some(first) = elements.first() else {
+            self.error(
+                span,
+                "array literals must have at least one element".to_owned(),
+            );
+            return None;
+        };
+
+        let element_type = self.check_expression(first)?;
+        if matches!(element_type, Type::Struct(_) | Type::Array(_)) {
+            self.error(
+                first.span,
+                "array elements must be int, bool, or string in this version".to_owned(),
+            );
+            for element in &elements[1..] {
+                self.check_expression(element);
+            }
+            return None;
+        }
+
+        let mut consistent = true;
+        for element in &elements[1..] {
+            let actual = self.check_expression(element);
+            if self
+                .require_type(actual, element_type, element.span, "array element")
+                .is_none()
+            {
+                consistent = false;
+            }
+        }
+
+        consistent.then(|| self.array_type(element_type, elements.len()))
     }
 
     fn check_struct_literal(
@@ -693,11 +859,16 @@ impl<'a> Checker<'a> {
             ),
             BinaryOperator::Equal | BinaryOperator::NotEqual => {
                 if left_type == right_type {
-                    if matches!(left_type, Type::Struct(_)) {
-                        self.error(span, "struct values cannot be compared".to_owned());
-                        None
-                    } else {
-                        Some(Type::Bool)
+                    match left_type {
+                        Type::Struct(_) => {
+                            self.error(span, "struct values cannot be compared".to_owned());
+                            None
+                        }
+                        Type::Array(_) => {
+                            self.error(span, "array values cannot be compared".to_owned());
+                            None
+                        }
+                        _ => Some(Type::Bool),
                     }
                 } else {
                     self.error(
@@ -771,6 +942,12 @@ impl<'a> Checker<'a> {
                 .get(id.0)
                 .map(|definition| self.text(definition.name).to_owned())
                 .unwrap_or_else(|| "struct".to_owned()),
+            Type::Array(id) => self
+                .type_info
+                .arrays
+                .get(id.0)
+                .map(|array| format!("[{}; {}]", self.type_text(array.element), array.length))
+                .unwrap_or_else(|| "array".to_owned()),
             other => other.to_string(),
         }
     }
@@ -1079,5 +1256,162 @@ mod tests {
         assert!(errors
             .iter()
             .any(|error| error.message.contains("struct values cannot be compared")));
+    }
+
+    #[test]
+    fn checks_array_types_literals_indexing_and_assignment() {
+        let source = "fn main() -> int {
+            let xs: [int; 3] = [1, 2, 3];
+            xs[1] = xs[0] + xs[2];
+            let copy = xs;
+            copy[0] = 10;
+            let flags = [true, false];
+            flags[0] = !flags[0];
+            return xs[1];
+        }";
+        let program = parse(source).expect("source should parse");
+        let info = check(&program, source).expect("array programs should type-check");
+
+        // The annotated type and the literal share one interned array type.
+        assert_eq!(info.arrays.len(), 2);
+        assert_eq!(info.arrays[0].element, super::Type::Int);
+        assert_eq!(info.arrays[0].length, 3);
+        assert_eq!(info.arrays[1].element, super::Type::Bool);
+        assert_eq!(info.arrays[1].length, 2);
+    }
+
+    #[test]
+    fn rejects_invalid_array_operations() {
+        let errors = check_source("fn main() -> int { let xs = []; return 0; }").unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|error| error.message.contains("at least one element")));
+
+        let errors =
+            check_source("fn main() -> int { let xs = [1, true]; return 0; }").unwrap_err();
+        assert!(errors.iter().any(|error| error
+            .message
+            .contains("array element must be int, found bool")));
+
+        let errors = check_source("fn main() -> int { let xs: [int; 2] = [1, 2, 3]; return 0; }")
+            .unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|error| error.message.contains("must be [int; 2], found [int; 3]")));
+
+        let errors = check_source(
+            "fn main() -> int {
+                let n = 1;
+                print(n[0]);
+                return 0;
+            }",
+        )
+        .unwrap_err();
+        assert!(errors.iter().any(|error| error
+            .message
+            .contains("indexing requires an array, found int")));
+
+        let errors = check_source(
+            "fn main() -> int {
+                let xs = [1, 2];
+                print(xs[true]);
+                return 0;
+            }",
+        )
+        .unwrap_err();
+        assert!(errors.iter().any(|error| error
+            .message
+            .contains("array index must be int, found bool")));
+
+        let errors = check_source(
+            "fn main() -> int {
+                let n = 1;
+                n[0] = 2;
+                return 0;
+            }",
+        )
+        .unwrap_err();
+        assert!(errors.iter().any(|error| error
+            .message
+            .contains("index assignment requires an array local, found int")));
+    }
+
+    #[test]
+    fn rejects_array_values_that_escape_their_local_scope() {
+        let errors = check_source(
+            "fn take(values: [int; 2]) -> int { return values[0]; }
+             fn main() -> int { return 0; }",
+        )
+        .unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|error| error.message.contains("array parameters are not supported")));
+
+        let errors = check_source(
+            "fn make() -> [int; 2] { return [1, 2]; }
+             fn main() -> int { return 0; }",
+        )
+        .unwrap_err();
+        assert!(errors.iter().any(|error| error
+            .message
+            .contains("array return types are not supported")));
+
+        let errors = check_source(
+            "struct Holder { values: [int; 2] }
+             fn main() -> int { return 0; }",
+        )
+        .unwrap_err();
+        assert!(errors.iter().any(|error| error
+            .message
+            .contains("struct fields must be int, bool, or string")));
+    }
+
+    #[test]
+    fn rejects_nested_and_struct_arrays_and_array_equality() {
+        let errors = check_source(
+            "fn main() -> int {
+                let nested: [[int; 2]; 2] = [[1, 2], [3, 4]];
+                return 0;
+            }",
+        )
+        .unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|error| error.message.contains("array elements must be int")));
+
+        let errors = check_source(
+            "struct Point { x: int }
+             fn main() -> int {
+                 let points = [Point { x: 1 }];
+                 return 0;
+             }",
+        )
+        .unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|error| error.message.contains("array elements must be int")));
+
+        let errors = check_source(
+            "fn main() -> bool {
+                let a = [1, 2];
+                return a == a;
+            }",
+        )
+        .unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|error| error.message.contains("array values cannot be compared")));
+
+        let errors = check_source(
+            "fn main() -> int {
+                let a = [1, 2];
+                print(a);
+                return 0;
+            }",
+        )
+        .unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|error| error.message.contains("cannot print an array value")));
     }
 }
