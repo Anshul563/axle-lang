@@ -1,8 +1,9 @@
 import { docPages } from "@/lib/docs";
 import { readDocSource } from "@/lib/docs-content";
+import { SITE_URL } from "@/lib/site";
 
-export async function GET(request: Request) {
-  const origin = new URL(request.url).origin;
+export async function GET() {
+  const origin = SITE_URL;
   const articles = await Promise.all(
     docPages.map(async (page) => {
       const source = await readDocSource(page.slug);

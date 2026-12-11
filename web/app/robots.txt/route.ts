@@ -1,9 +1,10 @@
-export function GET(request: Request) {
-  const origin = new URL(request.url).origin;
+import { SITE_URL } from "@/lib/site";
+
+export function GET() {
   const content = `User-agent: *
 Allow: /
 
-Sitemap: ${origin}/sitemap.xml
+Sitemap: ${SITE_URL}/sitemap.xml
 `;
   return new Response(content, {
     headers: {

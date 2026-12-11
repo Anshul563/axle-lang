@@ -28,6 +28,7 @@ export async function generateMetadata({
     title: page.title,
     description: page.description,
     alternates: {
+      canonical: `/docs/${slug}`,
       types: {
         "text/markdown": `/api/docs/${slug}`,
       },

@@ -1,4 +1,5 @@
 import { docPages } from "@/lib/docs";
+import { SITE_URL } from "@/lib/site";
 
 function escapeXml(value: string): string {
   return value
@@ -9,11 +10,10 @@ function escapeXml(value: string): string {
     .replaceAll("'", "&apos;");
 }
 
-export function GET(request: Request) {
-  const origin = new URL(request.url).origin;
+export function GET() {
   const paths = ["/", "/docs", ...docPages.map((page) => `/docs/${page.slug}`)];
   const urls = paths
-    .map((path) => `  <url><loc>${escapeXml(`${origin}${path}`)}</loc></url>`)
+    .map((path) => `  <url><loc>${escapeXml(`${SITE_URL}${path}`)}</loc></url>`)
     .join("\n");
   const content = `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">

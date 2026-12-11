@@ -5,6 +5,9 @@ import { docGroups } from "@/lib/docs";
 export const metadata = {
   title: "Documentation",
   description: "Guides and reference documentation for Axle 0.1.0.",
+  alternates: {
+    canonical: "/docs",
+  },
 };
 
 export default function DocsPage() {

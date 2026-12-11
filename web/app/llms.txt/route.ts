@@ -1,7 +1,8 @@
 import { docGroups } from "@/lib/docs";
+import { SITE_URL } from "@/lib/site";
 
-export function GET(request: Request) {
-  const origin = new URL(request.url).origin;
+export function GET() {
+  const origin = SITE_URL;
   const pages = docGroups
     .map(
       (group) =>

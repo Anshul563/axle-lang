@@ -17,3 +17,4 @@ AI-readable entry points are generated from the same registry:
 `/llms.txt` lists the guides, `/llms-full.txt` combines their Markdown, and
 `/api/docs/<slug>` serves an individual page as `text/markdown`. The site also
 publishes `/robots.txt` and `/sitemap.xml` for crawler discovery.
+The canonical deployment origin is configured in `web/lib/site.ts`.
