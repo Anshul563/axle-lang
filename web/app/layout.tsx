@@ -1,15 +1,21 @@
 import type { Metadata } from "next";
+import { SiteHeader } from "@/components/site-header";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Axle",
-  description: "Documentation for the Axle programming language",
+  title: {
+    default: "Axle — Native language for backend services",
+    template: "%s | Axle",
+  },
+  description:
+    "Axle is an early-stage programming language for building native backend services.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html lang="en">
-      <body className="min-h-screen bg-white font-sans text-slate-900 antialiased">
+      <body className="min-h-screen antialiased">
+        <SiteHeader />
         {children}
       </body>
     </html>

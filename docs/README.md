@@ -1,4 +1,14 @@
 # Language documentation
 
-`spec.md` is the source of truth for Axle syntax and behavior. Put design notes
-and decisions alongside it; keep the website content in sync with this spec.
+`spec.md` is the source of truth for Axle syntax and behavior, and
+`roadmap.md` is the source of truth for project status. The web
+documentation lives in `web/content/docs/`, with its navigation and page
+metadata in `web/lib/docs.ts`. The `/docs/language` and `/docs/roadmap` pages
+render their respective source files directly so those details do not drift
+between copies.
+
+Add a guide by creating a Markdown file in `web/content/docs/`, registering its
+slug, title, section, and summary in `web/lib/docs.ts`, and linking it from the
+relevant guides. The docs route statically renders every registered page.
+Keep examples and version/platform claims aligned with the compiler and
+runtime implementation.

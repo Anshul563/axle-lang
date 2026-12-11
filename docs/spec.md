@@ -458,8 +458,7 @@ fn main() -> int {
 
 ## Future features
 
-Visibility rules, package layout, per-request memory arenas, async, and HTTP
-routing are planned for future versions and are not designed by this
-specification. Nested structs, fixed and growable nested aggregates, string
-substrings, and a runtime arena block primitive are now implemented at the
-initial Phase 1 level.
+Registry package downloads and version resolution, incremental build caching,
+additional native targets, and static escape checking are not specified here.
+The implemented language, package, arena, async, and HTTP behavior described
+above is part of the current prototype, but remains subject to change.
