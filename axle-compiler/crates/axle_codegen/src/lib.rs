@@ -113,11 +113,22 @@ fn emit_qbe_unit(
         output.push('\n');
     }
     if let Some(function_id) = main_function {
-        output.push_str("export function w $main() {\n@axle_entry\n");
+        output.push_str(
+            "export function w $main() {\n@axle_entry\n\
+\t%axle_arena =l call $axle_arena_create()\n\
+\t%axle_previous_arena =l call $axle_arena_enter(l %axle_arena)\n",
+        );
         for initializer in initializers {
             writeln!(
                 output,
-                "\t%axle_init_result_{} =l call $axle_fn{}()\n\tjnz %axle_init_result_{}, @axle_init_failure_{}, @axle_init_next_{}\n@axle_init_failure_{}\n\t%axle_init_status_{} =w copy %axle_init_result_{}\n\tret %axle_init_status_{}\n@axle_init_next_{}",
+                "\t%axle_init_result_{} =l call $axle_fn{}()\n\
+\tjnz %axle_init_result_{}, @axle_init_failure_{}, @axle_init_next_{}\n\
+@axle_init_failure_{}\n\
+\t%axle_init_status_{} =w copy %axle_init_result_{}\n\
+\tcall $axle_arena_leave(l %axle_previous_arena)\n\
+\tcall $axle_arena_destroy(l %axle_arena)\n\
+\tret %axle_init_status_{}\n\
+@axle_init_next_{}",
                 initializer.0,
                 initializer.0,
                 initializer.0,
@@ -133,7 +144,11 @@ fn emit_qbe_unit(
         }
         writeln!(
             output,
-            "\t%axle_main_result =l call $axle_fn{}()\n\t%axle_exit_status =w copy %axle_main_result\n\tret %axle_exit_status\n}}",
+            "\t%axle_main_result =l call $axle_fn{}()\n\
+\t%axle_exit_status =w copy %axle_main_result\n\
+\tcall $axle_arena_leave(l %axle_previous_arena)\n\
+\tcall $axle_arena_destroy(l %axle_arena)\n\
+\tret %axle_exit_status\n}}",
             function_id.0
         )
         .expect("writing to a String cannot fail");
@@ -298,8 +313,26 @@ impl ModuleEmitter<'_> {
             let (instruction, size) = match local.ty {
                 Type::Bool => ("alloc4", 4),
                 Type::Int | Type::String | Type::Vector(_) => ("alloc8", 8),
-                Type::Struct(id) => ("alloc8", self.struct_layout(id, local.name)?.size),
-                Type::Array(id) => ("alloc8", self.array_layout(id, local.name)?.size),
+                Type::Struct(id) => {
+                    let size = self.struct_layout(id, local.name)?.size;
+                    writeln!(
+                        output,
+                        "\t%slot{} =l call $axle_alloc(l {size})",
+                        local.id.0
+                    )
+                    .expect("writing to a String cannot fail");
+                    continue;
+                }
+                Type::Array(id) => {
+                    let size = self.array_layout(id, local.name)?.size;
+                    writeln!(
+                        output,
+                        "\t%slot{} =l call $axle_alloc(l {size})",
+                        local.id.0
+                    )
+                    .expect("writing to a String cannot fail");
+                    continue;
+                }
             };
             writeln!(output, "\t%slot{} =l {instruction} {size}", local.id.0)
                 .expect("writing to a String cannot fail");
@@ -311,14 +344,18 @@ impl ModuleEmitter<'_> {
                         result, struct_id, ..
                     } => {
                         let size = self.struct_layout(*struct_id, instruction.span)?.size;
-                        writeln!(output, "\t%struct{} =l alloc8 {size}", result.0)
-                            .expect("writing to a String cannot fail");
+                        writeln!(
+                            output,
+                            "\t%struct{} =l call $axle_alloc(l {size})",
+                            result.0
+                        )
+                        .expect("writing to a String cannot fail");
                     }
                     InstructionKind::ArrayLiteral {
                         result, array_id, ..
                     } => {
                         let size = self.array_layout(*array_id, instruction.span)?.size;
-                        writeln!(output, "\t%array{} =l alloc8 {size}", result.0)
+                        writeln!(output, "\t%array{} =l call $axle_alloc(l {size})", result.0)
                             .expect("writing to a String cannot fail");
                     }
                     _ => {}
@@ -842,11 +879,12 @@ impl ModuleEmitter<'_> {
                     writeln!(output, "\t{slot} =l alloc8 8")
                         .expect("writing to a String cannot fail");
                     match vector.element {
-                        Type::Int => writeln!(output, "\tstorel %v{}, {slot}", value.0),
                         Type::Bool => writeln!(output, "\tstorew %v{}, {slot}", value.0),
-                        Type::String | Type::Struct(_) | Type::Array(_) | Type::Vector(_) => {
-                            writeln!(output, "\tstorel %v{}, {slot}", value.0)
-                        }
+                        Type::Int
+                        | Type::String
+                        | Type::Struct(_)
+                        | Type::Array(_)
+                        | Type::Vector(_) => writeln!(output, "\tstorel %v{}, {slot}", value.0),
                     }
                     .expect("writing to a String cannot fail");
                     writeln!(output, "\tcall $axle_vec_push(l %v{}, l {slot})", result.0)
@@ -874,11 +912,12 @@ impl ModuleEmitter<'_> {
                 let slot = self.fresh_scratch();
                 writeln!(output, "\t{slot} =l alloc8 8").expect("writing to a String cannot fail");
                 match vector_layout.element {
-                    Type::Int => writeln!(output, "\tstorel %v{}, {slot}", value.0),
                     Type::Bool => writeln!(output, "\tstorew %v{}, {slot}", value.0),
-                    Type::String | Type::Struct(_) | Type::Array(_) | Type::Vector(_) => {
-                        writeln!(output, "\tstorel %v{}, {slot}", value.0)
-                    }
+                    Type::Int
+                    | Type::String
+                    | Type::Struct(_)
+                    | Type::Array(_)
+                    | Type::Vector(_) => writeln!(output, "\tstorel %v{}, {slot}", value.0),
                 }
                 .expect("writing to a String cannot fail");
                 writeln!(output, "\tcall $axle_vec_push(l %v{}, l {slot})", vector.0)
@@ -1716,6 +1755,9 @@ mod tests {
         assert!(output.contains("call $axle_print_int(l %v"));
         assert!(output.contains("export function w $main()"));
         assert!(output.contains("call $axle_fn1()"));
+        assert!(output.contains("call $axle_arena_create()"));
+        assert!(output.contains("call $axle_arena_enter(l %axle_arena)"));
+        assert!(output.contains("call $axle_arena_destroy(l %axle_arena)"));
     }
 
     #[test]
@@ -1821,8 +1863,8 @@ mod tests {
         )
         .expect("struct source should emit QBE");
 
-        assert!(output.contains("%slot0 =l alloc8 16"));
-        assert!(output.contains("%slot1 =l alloc8 16"));
+        assert!(output.contains("%slot0 =l call $axle_alloc(l 16)"));
+        assert!(output.contains("%slot1 =l call $axle_alloc(l 16)"));
         assert!(output.contains("%struct"));
         assert!(output.contains("storel"));
         assert!(output.contains("loadl"));
@@ -1861,8 +1903,8 @@ mod tests {
         )
         .expect("array source should emit QBE");
 
-        assert!(output.contains("%slot0 =l alloc8 24"));
-        assert!(output.contains("%slot1 =l alloc8 24"));
+        assert!(output.contains("%slot0 =l call $axle_alloc(l 24)"));
+        assert!(output.contains("%slot1 =l call $axle_alloc(l 24)"));
         assert!(output.contains("%array"));
         assert!(output.contains("mul %v"));
         assert!(output.contains("add %v"));

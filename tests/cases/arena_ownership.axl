@@ -1,0 +1,31 @@
+struct Payload {
+    value: int,
+}
+
+fn make_payload(value: int) -> Payload {
+    return Payload { value: value };
+}
+
+fn make_payloads() -> vec<Payload> {
+    let payload = make_payload(41);
+    return vec(payload);
+}
+
+fn make_text() -> string {
+    return "arena" + "-owned";
+}
+
+fn main() -> int {
+    let payload = make_payload(42);
+    let payloads = make_payloads();
+    let flags = vec(true, false);
+    push(flags, true);
+    let alias = flags;
+    alias[1] = true;
+
+    print(payload.value);
+    print(payloads[0].value);
+    print(flags[1]);
+    print(make_text());
+    return 0;
+}

@@ -2,8 +2,8 @@
 
 Axle is a general-purpose programming language for backend development. Its
 goals are very fast compilation, low runtime RAM and CPU usage, and native
-binaries. The planned runtime model includes per-request memory arenas that
-can be freed together after a response is sent.
+binaries. The runtime supports per-request memory arenas so allocations can be
+released together after a response is sent.
 
 ## Status
 
@@ -19,6 +19,9 @@ build native executables for 64-bit Linux (amd64 SysV) and run the language
 test suite. The language definition lives in
 [`docs/spec.md`](docs/spec.md) and the long-term plan in
 [`docs/roadmap.md`](docs/roadmap.md).
+Generated allocations use the active arena; native executable entry points
+manage an arena for the full program run, and embedding hosts can activate one
+arena per request.
 
 ## Repository layout
 

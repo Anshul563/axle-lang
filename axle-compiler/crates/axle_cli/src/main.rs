@@ -6,6 +6,7 @@ use std::process::{Command, ExitCode, Stdio};
 /// The runtime is embedded so `axle test` and `axle build` work from any
 /// working directory.
 const AXLE_RUNTIME_C: &str = include_str!("../../../runtime/axle_runtime.c");
+const AXLE_RUNTIME_H: &str = include_str!("../../../runtime/axle_runtime.h");
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
@@ -258,6 +259,7 @@ fn link_native_modules(qbe_modules: &[String], output_path: &Path) -> Result<(),
 
     let directory = build_temp_directory()?;
     let runtime_path = directory.join("axle_runtime.c");
+    let runtime_header_path = directory.join("axle_runtime.h");
 
     let result = (|| {
         if let Some(parent) = output_path.parent() {
@@ -272,6 +274,8 @@ fn link_native_modules(qbe_modules: &[String], output_path: &Path) -> Result<(),
         }
         fs::write(&runtime_path, AXLE_RUNTIME_C)
             .map_err(|error| format!("could not write temporary runtime source: {error}"))?;
+        fs::write(&runtime_header_path, AXLE_RUNTIME_H)
+            .map_err(|error| format!("could not write temporary runtime header: {error}"))?;
 
         let mut compiler_arguments = Vec::new();
         let mut assembly_count = 0;
@@ -1042,10 +1046,13 @@ fn execute_case(
     expected_exit: i32,
 ) -> Result<(), String> {
     let runtime = directory.join("axle_runtime.c");
+    let runtime_header = directory.join("axle_runtime.h");
     let executable = directory.join("program");
 
     fs::write(&runtime, AXLE_RUNTIME_C)
         .map_err(|error| format!("could not write '{}': {error}", runtime.display()))?;
+    fs::write(&runtime_header, AXLE_RUNTIME_H)
+        .map_err(|error| format!("could not write '{}': {error}", runtime_header.display()))?;
 
     let mut compiler_arguments = Vec::new();
     for (index, module) in qbe_modules.iter().enumerate() {
@@ -1206,6 +1213,9 @@ mod tests {
         assert!(AXLE_RUNTIME_C.contains("axle_print_int"));
         assert!(AXLE_RUNTIME_C.contains("axle_print_string"));
         assert!(AXLE_RUNTIME_C.contains("axle_string_equal"));
+        assert!(AXLE_RUNTIME_C.contains("axle_arena_reset"));
+        assert!(AXLE_RUNTIME_H.contains("axle_arena_enter"));
+        assert!(AXLE_RUNTIME_H.contains("axle_realloc"));
     }
 
     #[test]

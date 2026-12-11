@@ -33,13 +33,19 @@ work.
 
 ## Phase 3 — Runtime and memory
 
-- Per-request memory arenas: runtime create, allocate, reset, and destroy
-  primitives exist. Automatic per-request lifetime integration remains.
-- Value ownership: structs and fixed arrays use copy semantics; strings and
-  vectors currently pass heap pointers and require explicit lifetime ownership
-  work. Escape analysis is a compiler diagnostic pass planned before arenas.
-- A minimal allocator interface exists in the C runtime; Axle source calls it
-  indirectly for string and aggregate allocations.
+- Reusable, max-aligned arena blocks and a C runtime API for create, allocate,
+  enter, leave, reset, and destroy are implemented. Native executable entry
+  points activate one arena across module initialization and `main`; embedding
+  hosts can provide a separate arena per request.
+- Generated string, vector, and aggregate allocations use the active arena.
+  Vector growth allocates a replacement buffer in the same arena, retaining
+  old buffers until reset or destruction.
+- Ownership is region-based: values are valid until their arena is reset or
+  destroyed; vector handles alias their storage; `axle_free` is a no-op.
+  Hosts must not retain values beyond the arena lifetime. There is no tracing
+  garbage collector or per-object deallocation.
+- Static escape checking for future foreign-function interfaces remains
+  future work; the current language has no globals or explicit arena handles.
 
 ## Phase 4 — Services
 

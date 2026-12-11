@@ -11,8 +11,8 @@ modules, and printing.
 - `bool` has the values `true` and `false`.
 - `string` is a sequence of characters written between double quotes. Strings
   cannot contain a quote or a line break; this version has no escape sequences.
-  Two strings are concatenated with `+`. Concatenation allocates a new string;
-  this memory is not reclaimed until arenas are added. `len(text)` returns the
+  Two strings are concatenated with `+`. Concatenation and substring allocate
+  from the active arena. `len(text)` returns the
   length of a string in bytes, and `text[index]` reads a single UTF-8 byte as an
   `int`. Indexing is bounds-checked at runtime, and strings are immutable.
 - A struct is a named record declared with `struct Name { ... }`. Fields may
@@ -26,8 +26,9 @@ modules, and printing.
 - A growable vector has the type `vec<T>` and is created by `vec(value, ...)`.
   `push(vector, value)` appends a value, `pop(vector)` removes and returns the
   final value, and `len(vector)` returns the element count. Vector indexing is
-  bounds-checked at runtime. Vectors are heap-backed and currently use copy
-  semantics for the pointer value.
+  bounds-checked at runtime. Vector storage belongs to the active arena.
+  Assigning a vector copies its handle, so mutations through either handle are
+  visible through the other.
 
 ## Bindings and statements
 
@@ -89,6 +90,34 @@ downloads and version constraints are not implemented. The current manifest
 reader accepts the `[package]` name/version and `[dependencies]` string-path
 subset shown above; it is not a general TOML implementation.
 
+## Runtime memory and ownership
+
+Each executable's generated `$main` wrapper creates an arena before module
+initialization and `main`, then destroys it when initialization fails or
+`main` returns. A library host creates its own arena before calling Axle
+functions. Strings, vectors, and aggregate storage allocated by generated code
+use this arena.
+Arena blocks are reused after reset; growing vectors allocate a new buffer
+inside the same arena, leaving old buffers valid until that arena is reset or
+destroyed.
+
+The C runtime exposes `axle_arena_create`, `axle_arena_alloc`,
+`axle_arena_reset`, `axle_arena_destroy`, `axle_arena_enter`, and
+`axle_arena_leave`. An embedding host can create one arena per request, enter it
+before calling Axle code, then leave and reset or destroy it after the response
+has been fully written. `axle_alloc` and `axle_realloc` allocate from the
+thread's active arena; `axle_free` is intentionally a no-op. Reset and destroy
+invalidate every value allocated in that arena, so they are only valid after
+the request has finished using those values. Arenas are not safe to share
+between threads; each concurrent request must have its own arena.
+
+Axle values can be returned between functions while their caller's arena stays
+active. Values must not be retained by an embedding host beyond that arena's
+lifetime. The current language has no global variables or explicit arena
+handles, so the host boundary is the only supported way to retain a value
+beyond a call. No tracing garbage collector or per-object free is used; static
+escape checking for future foreign-function interfaces is not implemented.
+
 Comments start with `//` and continue to the end of the line.
 
 ## Basic type rules
@@ -125,8 +154,8 @@ local name twice.
   in this version.
 - Structs and arrays are passed to functions by value: the callee receives its
   own copy, and mutations do not affect the caller. Returning a struct or array
-  produces a fresh copy. These copies currently use the runtime allocator and
-  are reclaimed when arenas are added.
+  produces a fresh copy. Their storage is reclaimed together when the active
+  arena is reset or destroyed.
 - Every function must return a value on every path. An `if` is guaranteed to
   return only when it has an `else` and both branches return. A `while` loop
   does not guarantee a return.

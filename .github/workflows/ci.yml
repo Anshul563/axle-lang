@@ -20,6 +20,11 @@ jobs:
         working-directory: axle-compiler
       - run: cargo clippy --workspace --all-targets -- -D warnings
         working-directory: axle-compiler
+      - name: Runtime arena tests
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror runtime/axle_runtime.c runtime/axle_runtime_test.c -o /tmp/axle-runtime-test
+          /tmp/axle-runtime-test
+        working-directory: axle-compiler
       - name: Install QBE
         run: |
           sudo apt-get update
