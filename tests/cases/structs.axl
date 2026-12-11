@@ -1,0 +1,35 @@
+struct Point {
+    x: int,
+    y: int,
+}
+
+struct Profile {
+    name: string,
+    age: int,
+    active: bool,
+}
+
+fn main() -> int {
+    let p = Point { y: 2, x: 1 };
+    print(p.x);
+    p.x = p.x + 10;
+    print(p.x);
+
+    let q = p;
+    q.x = 100;
+    print(p.x);
+    print(q.x);
+
+    let profile = Profile { active: true, name: "Axle", age: 7 };
+    print(profile.name);
+    print(profile.age);
+    print(profile.active);
+
+    let i = 0;
+    while (i < 2) {
+        p.y = p.y + 1;
+        i = i + 1;
+    }
+    print(p.y);
+    return 0;
+}

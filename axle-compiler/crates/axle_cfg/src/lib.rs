@@ -3,7 +3,7 @@ use axle_ir::{
     IrUnaryOperator,
 };
 use axle_parser::Span;
-use axle_types::{FunctionId, LocalId, Type};
+use axle_types::{FunctionId, LocalId, StructId, Type};
 use std::collections::HashMap;
 use std::fmt;
 
@@ -15,8 +15,22 @@ pub struct ValueId(pub usize);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CfgProgram {
+    pub structs: Vec<CfgStruct>,
     pub functions: Vec<CfgFunction>,
     pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CfgStruct {
+    pub id: StructId,
+    pub size: u64,
+    pub fields: Vec<CfgStructField>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CfgStructField {
+    pub ty: Type,
+    pub offset: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,6 +114,22 @@ pub enum InstructionKind {
         ty: Type,
         incoming: Vec<(BlockId, ValueId)>,
     },
+    StructLiteral {
+        result: ValueId,
+        struct_id: StructId,
+        fields: Vec<ValueId>,
+    },
+    LoadField {
+        result: ValueId,
+        base: ValueId,
+        field: usize,
+        ty: Type,
+    },
+    StoreField {
+        base: ValueId,
+        field: usize,
+        value: ValueId,
+    },
     Print {
         value: ValueId,
     },
@@ -143,6 +173,28 @@ impl fmt::Display for CfgError {
 impl std::error::Error for CfgError {}
 
 pub fn lower(program: &IrProgram) -> Result<CfgProgram, CfgError> {
+    let structs = program
+        .structs
+        .iter()
+        .map(|declaration| {
+            let fields = declaration
+                .fields
+                .iter()
+                .enumerate()
+                .map(|(index, field)| CfgStructField {
+                    ty: field.ty,
+                    offset: 8 * index as u64,
+                })
+                .collect::<Vec<_>>();
+            let size = 8 * (declaration.fields.len().max(1)) as u64;
+            CfgStruct {
+                id: declaration.id,
+                size,
+                fields,
+            }
+        })
+        .collect();
+
     let functions = program
         .functions
         .iter()
@@ -158,6 +210,7 @@ pub fn lower(program: &IrProgram) -> Result<CfgProgram, CfgError> {
         })
         .collect::<Result<_, _>>()?;
     Ok(CfgProgram {
+        structs,
         functions,
         span: program.span,
     })
@@ -352,6 +405,37 @@ impl FunctionBuilder {
                     statement.span,
                 )?;
             }
+            IrStatementKind::FieldAssignment {
+                local,
+                field,
+                value,
+            } => {
+                let ty = self.require_local(*local, statement.span)?;
+                if !matches!(ty, Type::Struct(_)) {
+                    return Err(CfgError {
+                        span: statement.span,
+                        message: "field assignment base is not a struct local",
+                    });
+                }
+                let base = self.fresh_value();
+                self.emit(
+                    InstructionKind::LoadLocal {
+                        result: base,
+                        local: *local,
+                        ty,
+                    },
+                    statement.span,
+                )?;
+                let value = self.lower_expression(value)?;
+                self.emit(
+                    InstructionKind::StoreField {
+                        base,
+                        field: *field,
+                        value,
+                    },
+                    statement.span,
+                )?;
+            }
             IrStatementKind::Print { value } => {
                 let value = self.lower_expression(value)?;
                 self.emit(InstructionKind::Print { value }, statement.span)?;
@@ -474,6 +558,36 @@ impl FunctionBuilder {
                         result,
                         local: *local,
                         ty,
+                    },
+                    expression.span,
+                )?;
+                Ok(result)
+            }
+            IrExprKind::FieldAccess { base, field } => {
+                let base = self.lower_expression(base)?;
+                let result = self.fresh_value();
+                self.emit(
+                    InstructionKind::LoadField {
+                        result,
+                        base,
+                        field: *field,
+                        ty: expression.ty,
+                    },
+                    expression.span,
+                )?;
+                Ok(result)
+            }
+            IrExprKind::StructLiteral { struct_id, fields } => {
+                let fields = fields
+                    .iter()
+                    .map(|field| self.lower_expression(field))
+                    .collect::<Result<_, _>>()?;
+                let result = self.fresh_value();
+                self.emit(
+                    InstructionKind::StructLiteral {
+                        result,
+                        struct_id: *struct_id,
+                        fields,
                     },
                     expression.span,
                 )?;
@@ -781,6 +895,50 @@ mod tests {
         assert_eq!(
             error.message,
             "function can reach its end without returning"
+        );
+    }
+
+    #[test]
+    fn lays_out_structs_and_lowers_field_operations() {
+        let cfg = lower_source(
+            "struct Point { x: int, y: bool }
+             fn main() -> int {
+                 let p = Point { x: 1, y: true };
+                 p.y = false;
+                 return p.x;
+             }",
+        );
+
+        assert_eq!(cfg.structs.len(), 1);
+        assert_eq!(cfg.structs[0].size, 16);
+        assert_eq!(cfg.structs[0].fields[0].offset, 0);
+        assert_eq!(cfg.structs[0].fields[0].ty, Type::Int);
+        assert_eq!(cfg.structs[0].fields[1].offset, 8);
+        assert_eq!(cfg.structs[0].fields[1].ty, Type::Bool);
+
+        let instructions: Vec<&InstructionKind> = cfg.functions[0]
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instructions)
+            .map(|instruction| &instruction.kind)
+            .collect();
+
+        assert!(instructions.iter().any(|kind| matches!(
+            kind,
+            InstructionKind::StructLiteral { fields, .. } if fields.len() == 2
+        )));
+        assert!(instructions.iter().any(|kind| matches!(
+            kind,
+            InstructionKind::LoadField {
+                field: 0,
+                ty: Type::Int,
+                ..
+            }
+        )));
+        assert!(
+            instructions
+                .iter()
+                .any(|kind| matches!(kind, InstructionKind::StoreField { field: 1, .. }))
         );
     }
 }

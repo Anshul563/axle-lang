@@ -1,10 +1,10 @@
 use axle_cfg::{
-    BasicBlock, BlockId, CfgFunction, CfgProgram, Constant, Instruction, InstructionKind,
-    Terminator, ValueId,
+    BasicBlock, BlockId, CfgFunction, CfgProgram, CfgStruct, Constant, Instruction,
+    InstructionKind, Terminator, ValueId,
 };
 use axle_ir::{IrBinaryOperator, IrUnaryOperator};
 use axle_parser::Span;
-use axle_types::{FunctionId, LocalId, Type};
+use axle_types::{FunctionId, LocalId, StructId, Type};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fmt::Write as _;
@@ -165,6 +165,9 @@ impl ModuleEmitter<'_> {
             if parameter.index != index {
                 return Err(self.error(parameter.span, "parameter indexes must be sequential"));
             }
+            if matches!(parameter.ty, Type::Struct(_)) {
+                return Err(self.error(parameter.span, "struct parameters are not supported"));
+            }
             if !function
                 .locals
                 .iter()
@@ -172,6 +175,9 @@ impl ModuleEmitter<'_> {
             {
                 return Err(self.error(parameter.span, "parameter has no matching local slot"));
             }
+        }
+        if matches!(function.return_type, Type::Struct(_)) {
+            return Err(self.error(function.span, "struct return values are not supported"));
         }
         Ok(())
     }
@@ -185,9 +191,22 @@ impl ModuleEmitter<'_> {
             let (instruction, size) = match local.ty {
                 Type::Bool => ("alloc4", 4),
                 Type::Int | Type::String => ("alloc8", 8),
+                Type::Struct(id) => ("alloc8", self.struct_layout(id, local.name)?.size),
             };
             writeln!(output, "\t%slot{} =l {instruction} {size}", local.id.0)
                 .expect("writing to a String cannot fail");
+        }
+        for block in &function.blocks {
+            for instruction in &block.instructions {
+                if let InstructionKind::StructLiteral {
+                    result, struct_id, ..
+                } = &instruction.kind
+                {
+                    let size = self.struct_layout(*struct_id, instruction.span)?.size;
+                    writeln!(output, "\t%struct{} =l alloc8 {size}", result.0)
+                        .expect("writing to a String cannot fail");
+                }
+            }
         }
         for parameter in &function.parameters {
             let local = function
@@ -275,27 +294,37 @@ impl ModuleEmitter<'_> {
                 if local_type != *ty {
                     return Err(self.error(instruction.span, "load type does not match local slot"));
                 }
-                writeln!(
-                    output,
-                    "\t%v{} ={} {} %slot{}",
-                    result.0,
-                    qbe_type(*ty),
-                    load_instruction(*ty),
-                    local.0
-                )
-                .expect("writing to a String cannot fail");
+                if matches!(ty, Type::Struct(_)) {
+                    writeln!(output, "\t%v{} =l copy %slot{}", result.0, local.0)
+                        .expect("writing to a String cannot fail");
+                } else {
+                    writeln!(
+                        output,
+                        "\t%v{} ={} {} %slot{}",
+                        result.0,
+                        qbe_type(*ty),
+                        load_instruction(*ty),
+                        local.0
+                    )
+                    .expect("writing to a String cannot fail");
+                }
             }
             InstructionKind::StoreLocal { local, value } => {
                 let ty = self.local_type(locals, *local, instruction.span)?;
                 self.require_value_type(value_types, *value, ty, instruction.span)?;
-                writeln!(
-                    output,
-                    "\t{} %v{}, %slot{}",
-                    store_instruction(ty),
-                    value.0,
-                    local.0
-                )
-                .expect("writing to a String cannot fail");
+                if let Type::Struct(id) = ty {
+                    let size = self.struct_layout(id, instruction.span)?.size;
+                    self.emit_struct_copy(*value, format!("%slot{}", local.0), size, output);
+                } else {
+                    writeln!(
+                        output,
+                        "\t{} %v{}, %slot{}",
+                        store_instruction(ty),
+                        value.0,
+                        local.0
+                    )
+                    .expect("writing to a String cannot fail");
+                }
             }
             InstructionKind::Call {
                 result,
@@ -408,6 +437,79 @@ impl ModuleEmitter<'_> {
                 }
                 output.push('\n');
             }
+            InstructionKind::StructLiteral {
+                result,
+                struct_id,
+                fields,
+            } => {
+                let layout = self.struct_layout(*struct_id, instruction.span)?;
+                if fields.len() != layout.fields.len() {
+                    return Err(self.error(
+                        instruction.span,
+                        "struct literal field count does not match its type",
+                    ));
+                }
+                let layout_fields = layout.fields.clone();
+                let destination = format!("%struct{}", result.0);
+                for (value, field) in fields.iter().zip(&layout_fields) {
+                    self.require_value_type(value_types, *value, field.ty, instruction.span)?;
+                    self.emit_store_at(&destination, field.offset, field.ty, *value, output);
+                }
+                writeln!(output, "\t%v{} =l copy {destination}", result.0)
+                    .expect("writing to a String cannot fail");
+            }
+            InstructionKind::LoadField {
+                result,
+                base,
+                field,
+                ty,
+            } => {
+                let base_type = *value_types.get(base).ok_or_else(|| {
+                    self.error(instruction.span, "field base has no value definition")
+                })?;
+                let Type::Struct(id) = base_type else {
+                    return Err(self.error(instruction.span, "field load base is not a struct"));
+                };
+                let layout = self.struct_layout(id, instruction.span)?;
+                let field = *layout.fields.get(*field).ok_or_else(|| {
+                    self.error(instruction.span, "field load refers to a missing field")
+                })?;
+                if field.ty != *ty {
+                    return Err(
+                        self.error(instruction.span, "field load type does not match field")
+                    );
+                }
+                let address = self.field_address(*base, field.offset, output);
+                writeln!(
+                    output,
+                    "\t%v{} ={} {} {address}",
+                    result.0,
+                    qbe_type(*ty),
+                    load_instruction(*ty)
+                )
+                .expect("writing to a String cannot fail");
+            }
+            InstructionKind::StoreField { base, field, value } => {
+                let base_type = *value_types.get(base).ok_or_else(|| {
+                    self.error(instruction.span, "field base has no value definition")
+                })?;
+                let Type::Struct(id) = base_type else {
+                    return Err(self.error(instruction.span, "field store base is not a struct"));
+                };
+                let layout = self.struct_layout(id, instruction.span)?;
+                let field = *layout.fields.get(*field).ok_or_else(|| {
+                    self.error(instruction.span, "field store refers to a missing field")
+                })?;
+                self.require_value_type(value_types, *value, field.ty, instruction.span)?;
+                let address = self.field_address(*base, field.offset, output);
+                writeln!(
+                    output,
+                    "\t{} %v{}, {address}",
+                    store_instruction(field.ty),
+                    value.0
+                )
+                .expect("writing to a String cannot fail");
+            }
             InstructionKind::Print { value } => {
                 let ty = *value_types.get(value).ok_or_else(|| {
                     self.error(instruction.span, "print operand has no value definition")
@@ -425,6 +527,9 @@ impl ModuleEmitter<'_> {
                         let (data, length) = self.emit_string_parts(*value, output)?;
                         writeln!(output, "\tcall $axle_print_string(l {data}, l {length})")
                             .expect("writing to a String cannot fail");
+                    }
+                    Type::Struct(_) => {
+                        return Err(self.error(instruction.span, "cannot print a struct value"));
                     }
                 }
             }
@@ -615,6 +720,83 @@ impl ModuleEmitter<'_> {
         Ok((data, length))
     }
 
+    fn field_address(&mut self, base: ValueId, offset: u64, output: &mut String) -> String {
+        if offset == 0 {
+            return format!("%v{}", base.0);
+        }
+        let address = self.fresh_scratch();
+        writeln!(output, "\t{address} =l add %v{}, {offset}", base.0)
+            .expect("writing to a String cannot fail");
+        address
+    }
+
+    fn emit_store_at(
+        &mut self,
+        base: &str,
+        offset: u64,
+        ty: Type,
+        value: ValueId,
+        output: &mut String,
+    ) {
+        let address = if offset == 0 {
+            base.to_owned()
+        } else {
+            let address = self.fresh_scratch();
+            writeln!(output, "\t{address} =l add {base}, {offset}")
+                .expect("writing to a String cannot fail");
+            address
+        };
+        writeln!(
+            output,
+            "\t{} %v{}, {address}",
+            store_instruction(ty),
+            value.0
+        )
+        .expect("writing to a String cannot fail");
+    }
+
+    fn emit_struct_copy(
+        &mut self,
+        source: ValueId,
+        destination: String,
+        size: u64,
+        output: &mut String,
+    ) {
+        let mut offset = 0;
+        while offset < size {
+            let source_address = if offset == 0 {
+                format!("%v{}", source.0)
+            } else {
+                let address = self.fresh_scratch();
+                writeln!(output, "\t{address} =l add %v{}, {offset}", source.0)
+                    .expect("writing to a String cannot fail");
+                address
+            };
+            let value = self.fresh_scratch();
+            writeln!(output, "\t{value} =l loadl {source_address}")
+                .expect("writing to a String cannot fail");
+            let destination_address = if offset == 0 {
+                destination.clone()
+            } else {
+                let address = self.fresh_scratch();
+                writeln!(output, "\t{address} =l add {destination}, {offset}")
+                    .expect("writing to a String cannot fail");
+                address
+            };
+            writeln!(output, "\tstorel {value}, {destination_address}")
+                .expect("writing to a String cannot fail");
+            offset += 8;
+        }
+    }
+
+    fn struct_layout(&self, id: StructId, span: Span) -> Result<&CfgStruct, CodegenError> {
+        self.program
+            .structs
+            .get(id.0)
+            .filter(|layout| layout.id == id)
+            .ok_or_else(|| self.error(span, "struct has no layout"))
+    }
+
     fn fresh_scratch(&mut self) -> String {
         let id = self.next_scratch_id;
         self.next_scratch_id += 1;
@@ -701,7 +883,13 @@ fn collect_value_types(function: &CfgFunction) -> Result<HashMap<ValueId, Type>,
                 | InstructionKind::Unary { result, ty, .. }
                 | InstructionKind::Binary { result, ty, .. }
                 | InstructionKind::Phi { result, ty, .. } => Some((*result, *ty)),
-                InstructionKind::StoreLocal { .. } | InstructionKind::Print { .. } => None,
+                InstructionKind::StructLiteral {
+                    result, struct_id, ..
+                } => Some((*result, Type::Struct(*struct_id))),
+                InstructionKind::LoadField { result, ty, .. } => Some((*result, *ty)),
+                InstructionKind::StoreLocal { .. }
+                | InstructionKind::StoreField { .. }
+                | InstructionKind::Print { .. } => None,
             };
             if let Some((result, ty)) = definition
                 && value_types.insert(result, ty).is_some()
@@ -751,21 +939,21 @@ fn collect_negated_min_literals(function: &CfgFunction, source: &str) -> HashSet
 
 fn qbe_type(ty: Type) -> &'static str {
     match ty {
-        Type::Int | Type::String => "l",
+        Type::Int | Type::String | Type::Struct(_) => "l",
         Type::Bool => "w",
     }
 }
 
 fn load_instruction(ty: Type) -> &'static str {
     match ty {
-        Type::Int | Type::String => "loadl",
+        Type::Int | Type::String | Type::Struct(_) => "loadl",
         Type::Bool => "loadw",
     }
 }
 
 fn store_instruction(ty: Type) -> &'static str {
     match ty {
-        Type::Int | Type::String => "storel",
+        Type::Int | Type::String | Type::Struct(_) => "storel",
         Type::Bool => "storew",
     }
 }
@@ -889,5 +1077,27 @@ mod tests {
         assert!(output.contains("copy 6"));
         assert!(!output.contains("loadl %slot"));
         assert!(!output.contains("storel"));
+    }
+
+    #[test]
+    fn emits_struct_storage_field_access_and_copies() {
+        let output = emit_source(
+            "struct Point { x: int, y: int }
+             fn main() -> int {
+                 let p = Point { x: 1, y: 2 };
+                 p.x = p.x + 1;
+                 let q = p;
+                 print(q.y);
+                 return p.x;
+             }",
+        )
+        .expect("struct source should emit QBE");
+
+        assert!(output.contains("%slot0 =l alloc8 16"));
+        assert!(output.contains("%slot1 =l alloc8 16"));
+        assert!(output.contains("%struct"));
+        assert!(output.contains("storel"));
+        assert!(output.contains("loadl"));
+        assert!(output.contains("call $axle_print_int(l %v"));
     }
 }

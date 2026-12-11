@@ -1,6 +1,7 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenKind {
     Fn,
+    Struct,
     Let,
     If,
     Else,
@@ -36,6 +37,7 @@ pub enum TokenKind {
     LeftBrace,
     RightBrace,
     Comma,
+    Dot,
     Colon,
     Semicolon,
     UnknownCharacter,
@@ -123,6 +125,7 @@ impl<'a> Lexer<'a> {
                 '{' => TokenKind::LeftBrace,
                 '}' => TokenKind::RightBrace,
                 ',' => TokenKind::Comma,
+                '.' => TokenKind::Dot,
                 ':' => TokenKind::Colon,
                 ';' => TokenKind::Semicolon,
                 _ => TokenKind::UnknownCharacter,
@@ -139,6 +142,7 @@ impl<'a> Lexer<'a> {
 
         match &self.source[start..self.offset] {
             "fn" => TokenKind::Fn,
+            "struct" => TokenKind::Struct,
             "let" => TokenKind::Let,
             "if" => TokenKind::If,
             "else" => TokenKind::Else,

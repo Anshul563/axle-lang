@@ -2,14 +2,18 @@ use axle_parser::{
     BinaryOperator, Block, Expr, ExprKind, Function, Program, Span, Statement, StatementKind,
     TypeKind, TypeRef, UnaryOperator,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct StructId(pub usize);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Type {
     Int,
     Bool,
     String,
+    Struct(StructId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -22,22 +26,31 @@ pub struct LocalId(pub usize);
 pub enum SymbolId {
     Function(FunctionId),
     Local(LocalId),
+    Struct(StructId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructFieldDefinition {
+    pub name: Span,
+    pub ty: Type,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructDefinition {
+    pub name: Span,
+    pub fields: Vec<StructFieldDefinition>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TypeInfo {
     pub expression_types: HashMap<Span, Type>,
     pub symbols: HashMap<Span, SymbolId>,
-}
-
-impl Type {
-    fn from_ref(type_ref: TypeRef) -> Self {
-        match type_ref.kind {
-            TypeKind::Int => Self::Int,
-            TypeKind::Bool => Self::Bool,
-            TypeKind::String => Self::String,
-        }
-    }
+    /// Resolved types for every `TypeRef` in the program.
+    pub type_refs: HashMap<Span, Type>,
+    /// Struct declarations in `StructId` order.
+    pub structs: Vec<StructDefinition>,
+    /// Resolves each struct-field name occurrence to its struct and field index.
+    pub field_resolutions: HashMap<Span, (StructId, usize)>,
 }
 
 impl fmt::Display for Type {
@@ -46,6 +59,7 @@ impl fmt::Display for Type {
             Self::Int => "int",
             Self::Bool => "bool",
             Self::String => "string",
+            Self::Struct(_) => "struct",
         };
         formatter.write_str(name)
     }
@@ -76,6 +90,7 @@ struct FunctionSignature {
 
 pub fn check(program: &Program, source: &str) -> Result<TypeInfo, Vec<TypeError>> {
     let mut checker = Checker::new(source);
+    checker.collect_struct_definitions(program);
     checker.collect_function_signatures(program);
 
     for function in &program.functions {
@@ -92,6 +107,7 @@ pub fn check(program: &Program, source: &str) -> Result<TypeInfo, Vec<TypeError>
 struct Checker<'a> {
     source: &'a str,
     functions: HashMap<String, FunctionSignature>,
+    structs: HashMap<String, StructId>,
     scopes: Vec<HashMap<String, LocalSymbol>>,
     return_type: Option<Type>,
     next_local_id: usize,
@@ -110,6 +126,7 @@ impl<'a> Checker<'a> {
         Self {
             source,
             functions: HashMap::new(),
+            structs: HashMap::new(),
             scopes: Vec::new(),
             return_type: None,
             next_local_id: 0,
@@ -118,17 +135,81 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn collect_struct_definitions(&mut self, program: &Program) {
+        for (index, declaration) in program.structs.iter().enumerate() {
+            let id = StructId(index);
+            let name = self.text(declaration.name).to_owned();
+            self.structs.entry(name).or_insert(id);
+            self.type_info
+                .symbols
+                .insert(declaration.name, SymbolId::Struct(id));
+        }
+
+        for (index, declaration) in program.structs.iter().enumerate() {
+            let id = StructId(index);
+            if self.structs.get(self.text(declaration.name)).copied() != Some(id) {
+                self.error(
+                    declaration.name,
+                    format!("duplicate struct `{}`", self.text(declaration.name)),
+                );
+            }
+
+            let mut fields = Vec::with_capacity(declaration.fields.len());
+            let mut names = HashSet::new();
+            for field in &declaration.fields {
+                let field_name = self.text(field.name).to_owned();
+                if !names.insert(field_name.clone()) {
+                    self.error(field.name, format!("duplicate field `{field_name}`"));
+                }
+                let ty = self.resolve_type_ref(field.ty).unwrap_or(Type::Int);
+                if matches!(ty, Type::Struct(_)) {
+                    self.error(
+                        field.ty.span,
+                        "struct fields must be int, bool, or string in this version".to_owned(),
+                    );
+                }
+                fields.push(StructFieldDefinition {
+                    name: field.name,
+                    ty,
+                });
+            }
+
+            self.type_info.structs.push(StructDefinition {
+                name: declaration.name,
+                fields,
+            });
+        }
+    }
+
     fn collect_function_signatures(&mut self, program: &Program) {
         for (index, function) in program.functions.iter().enumerate() {
             let name = self.text(function.name).to_owned();
+            let parameters: Vec<Type> = function
+                .parameters
+                .iter()
+                .map(|parameter| self.resolve_type_ref(parameter.ty).unwrap_or(Type::Int))
+                .collect();
+            let return_type = self
+                .resolve_type_ref(function.return_type)
+                .unwrap_or(Type::Int);
+            for (parameter, ty) in function.parameters.iter().zip(parameters.iter().copied()) {
+                if matches!(ty, Type::Struct(_)) {
+                    self.error(
+                        parameter.ty.span,
+                        "struct parameters are not supported yet".to_owned(),
+                    );
+                }
+            }
+            if matches!(return_type, Type::Struct(_)) {
+                self.error(
+                    function.return_type.span,
+                    "struct return types are not supported yet".to_owned(),
+                );
+            }
             let signature = FunctionSignature {
                 id: FunctionId(index),
-                parameters: function
-                    .parameters
-                    .iter()
-                    .map(|parameter| Type::from_ref(parameter.ty))
-                    .collect(),
-                return_type: Type::from_ref(function.return_type),
+                parameters,
+                return_type,
             };
             let inserted = match self.functions.entry(name.clone()) {
                 std::collections::hash_map::Entry::Vacant(entry) => {
@@ -146,14 +227,48 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn resolve_type_ref(&mut self, type_ref: TypeRef) -> Option<Type> {
+        let ty = match type_ref.kind {
+            TypeKind::Int => Some(Type::Int),
+            TypeKind::Bool => Some(Type::Bool),
+            TypeKind::String => Some(Type::String),
+            TypeKind::Named(name) => {
+                let text = self.text(name).to_owned();
+                match self.structs.get(&text).copied() {
+                    Some(id) => Some(Type::Struct(id)),
+                    None => {
+                        self.error(name, format!("unknown type `{text}`"));
+                        None
+                    }
+                }
+            }
+        };
+        if let Some(ty) = ty {
+            self.type_info.type_refs.insert(type_ref.span, ty);
+        }
+        ty
+    }
+
     fn check_function(&mut self, function: &Function) {
-        self.return_type = Some(Type::from_ref(function.return_type));
+        self.return_type = Some(
+            self.type_info
+                .type_refs
+                .get(&function.return_type.span)
+                .copied()
+                .unwrap_or(Type::Int),
+        );
         self.next_local_id = 0;
         self.scopes.clear();
         self.scopes.push(HashMap::new());
 
         for parameter in &function.parameters {
             let name = self.text(parameter.name).to_owned();
+            let ty = self
+                .type_info
+                .type_refs
+                .get(&parameter.ty.span)
+                .copied()
+                .unwrap_or(Type::Int);
             let inserted = match self
                 .scopes
                 .last_mut()
@@ -163,10 +278,7 @@ impl<'a> Checker<'a> {
                 std::collections::hash_map::Entry::Vacant(entry) => {
                     let id = LocalId(self.next_local_id);
                     self.next_local_id += 1;
-                    entry.insert(LocalSymbol {
-                        id,
-                        ty: Type::from_ref(parameter.ty),
-                    });
+                    entry.insert(LocalSymbol { id, ty });
                     self.type_info
                         .symbols
                         .insert(parameter.name, SymbolId::Local(id));
@@ -186,7 +298,7 @@ impl<'a> Checker<'a> {
                 format!(
                     "function `{}` may finish without returning {}",
                     self.text(function.name),
-                    Type::from_ref(function.return_type)
+                    self.type_text(self.return_type.unwrap_or(Type::Int))
                 ),
             );
         }
@@ -243,8 +355,55 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+            StatementKind::FieldAssignment { base, field, value } => {
+                let base_text = self.text(*base).to_owned();
+                let value_type = self.check_expression(value);
+                let Some(local) = self.find_local(&base_text) else {
+                    self.error(*base, format!("unknown local `{base_text}`"));
+                    return;
+                };
+                self.type_info
+                    .symbols
+                    .insert(*base, SymbolId::Local(local.id));
+                let Type::Struct(id) = local.ty else {
+                    self.error(
+                        *base,
+                        format!(
+                            "field assignment requires a struct local, found {}",
+                            self.type_text(local.ty)
+                        ),
+                    );
+                    return;
+                };
+                let fields = self.struct_fields(id);
+                let field_name = self.text(*field).to_owned();
+                match fields
+                    .iter()
+                    .position(|candidate| self.text(candidate.name) == field_name)
+                {
+                    Some(index) => {
+                        self.type_info.field_resolutions.insert(*field, (id, index));
+                        self.require_type(
+                            value_type,
+                            fields[index].ty,
+                            value.span,
+                            "field assignment value",
+                        );
+                    }
+                    None => self.error(
+                        *field,
+                        format!(
+                            "struct `{}` has no field `{field_name}`",
+                            self.type_text(local.ty)
+                        ),
+                    ),
+                }
+            }
             StatementKind::Print { value } => {
-                self.check_expression(value);
+                let value_type = self.check_expression(value);
+                if matches!(value_type, Some(Type::Struct(_))) {
+                    self.error(value.span, "cannot print a struct value".to_owned());
+                }
             }
             StatementKind::If {
                 condition,
@@ -279,7 +438,10 @@ impl<'a> Checker<'a> {
             if actual != Type::Bool {
                 self.error(
                     expression.span,
-                    format!("{context} condition must be bool, found {actual}"),
+                    format!(
+                        "{context} condition must be bool, found {}",
+                        self.type_text(actual)
+                    ),
                 );
             }
         }
@@ -305,6 +467,8 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+            ExprKind::FieldAccess { base, field } => self.check_field_access(base, *field),
+            ExprKind::StructLiteral { name, fields } => self.check_struct_literal(*name, fields),
             ExprKind::Call { name, arguments } => self.check_call(*name, arguments),
             ExprKind::Unary { operator, operand } => {
                 let operand_type = self.check_expression(operand);
@@ -333,6 +497,119 @@ impl<'a> Checker<'a> {
             self.type_info.expression_types.insert(expression.span, ty);
         }
         ty
+    }
+
+    fn check_struct_literal(
+        &mut self,
+        name: Span,
+        initializers: &[axle_parser::FieldInitializer],
+    ) -> Option<Type> {
+        let struct_name = self.text(name).to_owned();
+        let Some(id) = self.structs.get(&struct_name).copied() else {
+            for initializer in initializers {
+                self.check_expression(&initializer.value);
+            }
+            self.error(name, format!("unknown struct `{struct_name}`"));
+            return None;
+        };
+        self.type_info.symbols.insert(name, SymbolId::Struct(id));
+        let fields = self.struct_fields(id);
+        let mut provided = vec![false; fields.len()];
+
+        for initializer in initializers {
+            let field_name = self.text(initializer.name).to_owned();
+            match fields
+                .iter()
+                .position(|field| self.text(field.name) == field_name)
+            {
+                Some(index) => {
+                    if provided[index] {
+                        self.error(
+                            initializer.name,
+                            format!("duplicate field initializer `{field_name}`"),
+                        );
+                    }
+                    provided[index] = true;
+                    self.type_info
+                        .field_resolutions
+                        .insert(initializer.name, (id, index));
+                    let actual = self.check_expression(&initializer.value);
+                    self.require_type(
+                        actual,
+                        fields[index].ty,
+                        initializer.value.span,
+                        "field value",
+                    );
+                }
+                None => {
+                    self.check_expression(&initializer.value);
+                    self.error(
+                        initializer.name,
+                        format!("struct `{struct_name}` has no field `{field_name}`"),
+                    );
+                }
+            }
+        }
+
+        for (index, field) in fields.iter().enumerate() {
+            if !provided[index] {
+                self.error(
+                    name,
+                    format!(
+                        "missing field `{}` in struct `{struct_name}`",
+                        self.text(field.name)
+                    ),
+                );
+            }
+        }
+
+        Some(Type::Struct(id))
+    }
+
+    fn check_field_access(&mut self, base: &Expr, field: Span) -> Option<Type> {
+        let base_type = self.check_expression(base);
+        let Some(Type::Struct(id)) = base_type else {
+            if let Some(base_type) = base_type {
+                self.error(
+                    field,
+                    format!(
+                        "field access requires a struct, found {}",
+                        self.type_text(base_type)
+                    ),
+                );
+            }
+            return None;
+        };
+
+        let fields = self.struct_fields(id);
+        let field_name = self.text(field).to_owned();
+        match fields
+            .iter()
+            .position(|candidate| self.text(candidate.name) == field_name)
+        {
+            Some(index) => {
+                self.type_info.field_resolutions.insert(field, (id, index));
+                Some(fields[index].ty)
+            }
+            None => {
+                self.error(
+                    field,
+                    format!(
+                        "struct `{}` has no field `{field_name}`",
+                        self.type_text(Type::Struct(id))
+                    ),
+                );
+                None
+            }
+        }
+    }
+
+    fn struct_fields(&self, id: StructId) -> Vec<StructFieldDefinition> {
+        self.type_info
+            .structs
+            .get(id.0)
+            .map(|definition| definition.fields.clone())
+            .unwrap_or_default()
     }
 
     fn check_call(&mut self, name: Span, arguments: &[Expr]) -> Option<Type> {
@@ -416,12 +693,19 @@ impl<'a> Checker<'a> {
             ),
             BinaryOperator::Equal | BinaryOperator::NotEqual => {
                 if left_type == right_type {
-                    Some(Type::Bool)
+                    if matches!(left_type, Type::Struct(_)) {
+                        self.error(span, "struct values cannot be compared".to_owned());
+                        None
+                    } else {
+                        Some(Type::Bool)
+                    }
                 } else {
                     self.error(
                         span,
                         format!(
-                            "equality operands must have the same type, found {left_type} and {right_type}"
+                            "equality operands must have the same type, found {} and {}",
+                            self.type_text(left_type),
+                            self.type_text(right_type)
                         ),
                     );
                     None
@@ -445,7 +729,10 @@ impl<'a> Checker<'a> {
             self.error(
                 span,
                 format!(
-                    "operator `{operator}` expects {expected} operands, found {left} and {right}"
+                    "operator `{operator}` expects {} operands, found {} and {}",
+                    self.type_text(expected),
+                    self.type_text(left),
+                    self.type_text(right)
                 ),
             );
             None
@@ -464,11 +751,27 @@ impl<'a> Checker<'a> {
             Some(actual) => {
                 self.error(
                     span,
-                    format!("{context} must be {expected}, found {actual}"),
+                    format!(
+                        "{context} must be {}, found {}",
+                        self.type_text(expected),
+                        self.type_text(actual)
+                    ),
                 );
                 None
             }
             None => None,
+        }
+    }
+
+    fn type_text(&self, ty: Type) -> String {
+        match ty {
+            Type::Struct(id) => self
+                .type_info
+                .structs
+                .get(id.0)
+                .map(|definition| self.text(definition.name).to_owned())
+                .unwrap_or_else(|| "struct".to_owned()),
+            other => other.to_string(),
         }
     }
 
@@ -679,5 +982,102 @@ mod tests {
             .find(|error| error.message.contains("return value"))
             .unwrap();
         assert_eq!((return_error.line, return_error.column), (3, 12));
+    }
+
+    #[test]
+    fn checks_struct_literals_fields_and_assignments() {
+        let valid = "struct Point { x: int, y: int }
+            fn main() -> int {
+                let p = Point { y: 2, x: 1 };
+                p.x = p.x + 10;
+                return p.x;
+            }";
+        check_source(valid).expect("struct programs should type-check");
+
+        let errors = check_source(
+            "struct Point { x: int, y: int }
+             fn main() -> int {
+                 let p = Point { x: 1, z: 2 };
+                 p.missing = 1;
+                 return p.y;
+             }",
+        )
+        .unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|error| error.message.contains("no field `z`")));
+        assert!(errors
+            .iter()
+            .any(|error| error.message.contains("missing field `y`")));
+        assert!(errors
+            .iter()
+            .any(|error| error.message.contains("no field `missing`")));
+    }
+
+    #[test]
+    fn rejects_duplicate_and_unknown_struct_declarations() {
+        let errors = check_source(
+            "struct Point { x: int, x: bool }
+             struct Point { y: int }
+             fn main() -> int { return 0; }",
+        )
+        .unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|error| error.message.contains("duplicate field `x`")));
+        assert!(errors
+            .iter()
+            .any(|error| error.message.contains("duplicate struct `Point`")));
+
+        let errors = check_source(
+            "struct Bad { value: Missing }
+             fn main() -> int { return 0; }",
+        )
+        .unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|error| error.message.contains("unknown type `Missing`")));
+    }
+
+    #[test]
+    fn rejects_unsupported_struct_operations() {
+        let errors = check_source(
+            "struct Point { x: int }
+             fn take(value: Point) -> int { return value.x; }
+             fn main() -> int {
+                 let p = Point { x: 1 };
+                 print(p);
+                 return 0;
+             }",
+        )
+        .unwrap_err();
+        assert!(errors.iter().any(|error| error
+            .message
+            .contains("struct parameters are not supported")));
+        assert!(errors
+            .iter()
+            .any(|error| error.message.contains("cannot print a struct value")));
+
+        let errors = check_source(
+            "struct Point { x: int }
+             fn make() -> Point { return Point { x: 1 }; }
+             fn main() -> int { return 0; }",
+        )
+        .unwrap_err();
+        assert!(errors.iter().any(|error| error
+            .message
+            .contains("struct return types are not supported")));
+
+        let errors = check_source(
+            "struct Point { x: int }
+             fn main() -> bool {
+                 let p = Point { x: 1 };
+                 return p == p;
+             }",
+        )
+        .unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|error| error.message.contains("struct values cannot be compared")));
     }
 }

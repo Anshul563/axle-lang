@@ -83,6 +83,7 @@ pub fn optimize(program: &CfgProgram, source: &str) -> Result<OptimizedProgram, 
 
     Ok(OptimizedProgram {
         program: CfgProgram {
+            structs: program.structs.clone(),
             functions,
             span: program.span,
         },
@@ -203,6 +204,9 @@ fn fold_instruction(
         | InstructionKind::LoadLocal { .. }
         | InstructionKind::StoreLocal { .. }
         | InstructionKind::Call { .. }
+        | InstructionKind::StructLiteral { .. }
+        | InstructionKind::LoadField { .. }
+        | InstructionKind::StoreField { .. }
         | InstructionKind::Print { .. } => {}
     }
 
@@ -613,8 +617,11 @@ fn eliminate_dead_values(function: &mut CfgFunction, stats: &mut OptimizeStats) 
                     | InstructionKind::LoadLocal { result, .. }
                     | InstructionKind::Unary { result, .. }
                     | InstructionKind::Binary { result, .. }
-                    | InstructionKind::Phi { result, .. } => Some(*result),
+                    | InstructionKind::Phi { result, .. }
+                    | InstructionKind::StructLiteral { result, .. }
+                    | InstructionKind::LoadField { result, .. } => Some(*result),
                     InstructionKind::StoreLocal { .. }
+                    | InstructionKind::StoreField { .. }
                     | InstructionKind::Call { .. }
                     | InstructionKind::Print { .. } => None,
                 };
@@ -657,6 +664,16 @@ fn collect_used_values(function: &CfgFunction) -> HashSet<ValueId> {
                 }
                 InstructionKind::Phi { incoming, .. } => {
                     used.extend(incoming.iter().map(|(_, value)| *value));
+                }
+                InstructionKind::StructLiteral { fields, .. } => {
+                    used.extend(fields.iter().copied());
+                }
+                InstructionKind::LoadField { base, .. } => {
+                    used.insert(*base);
+                }
+                InstructionKind::StoreField { base, value, .. } => {
+                    used.insert(*base);
+                    used.insert(*value);
                 }
                 InstructionKind::Constant { .. } | InstructionKind::LoadLocal { .. } => {}
             }
@@ -880,6 +897,18 @@ fn apply_renames(
                     for (_, value) in incoming {
                         *value = resolve_value(*value, renames)?;
                     }
+                }
+                InstructionKind::StructLiteral { fields, .. } => {
+                    for value in fields {
+                        *value = resolve_value(*value, renames)?;
+                    }
+                }
+                InstructionKind::LoadField { base, .. } => {
+                    *base = resolve_value(*base, renames)?;
+                }
+                InstructionKind::StoreField { base, value, .. } => {
+                    *base = resolve_value(*base, renames)?;
+                    *value = resolve_value(*value, renames)?;
                 }
                 InstructionKind::Constant { .. } | InstructionKind::LoadLocal { .. } => {}
             }
@@ -1456,5 +1485,47 @@ mod tests {
         // The load inside the loop always sees `x = 2`, even though `x` is
         // written more than once overall.
         assert!(stats.propagated_locals >= 1);
+    }
+
+    #[test]
+    fn preserves_struct_layouts_and_field_stores() {
+        let (program, _) = optimize_source(
+            "struct Point { x: int, y: int }
+             fn main() -> int {
+                 let p = Point { x: 1, y: 2 };
+                 p.x = 7;
+                 return p.x;
+             }",
+        );
+
+        assert_eq!(program.structs.len(), 1);
+        assert_eq!(program.structs[0].size, 16);
+        assert!(
+            instruction_count(&program, |kind| matches!(
+                kind,
+                InstructionKind::StoreField { field: 0, .. }
+            )) > 0
+        );
+    }
+
+    #[test]
+    fn removes_unused_struct_values_and_initializers() {
+        let (program, stats) = optimize_source(
+            "struct Point { x: int }
+             fn main() -> int {
+                 let unused = Point { x: 1 };
+                 return 0;
+             }",
+        );
+
+        assert_eq!(
+            instruction_count(&program, |kind| matches!(
+                kind,
+                InstructionKind::StructLiteral { .. }
+            )),
+            0
+        );
+        assert!(stats.removed_dead_stores >= 1);
+        assert!(stats.removed_dead_values >= 1);
     }
 }

@@ -1,14 +1,28 @@
 use axle_parser::{
-    BinaryOperator, Block, Expr, ExprKind, Program, Span, Statement, StatementKind, TypeKind,
-    TypeRef, UnaryOperator,
+    BinaryOperator, Block, Expr, ExprKind, Program, Span, Statement, StatementKind, TypeRef,
+    UnaryOperator,
 };
-use axle_types::{FunctionId, LocalId, SymbolId, Type, TypeInfo};
+use axle_types::{FunctionId, LocalId, StructId, SymbolId, Type, TypeInfo};
 use std::fmt;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IrProgram {
+    pub structs: Vec<IrStruct>,
     pub functions: Vec<IrFunction>,
     pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IrStruct {
+    pub id: StructId,
+    pub name: Span,
+    pub fields: Vec<IrStructField>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IrStructField {
+    pub name: Span,
+    pub ty: Type,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,6 +65,11 @@ pub enum IrStatementKind {
         local: LocalId,
         value: IrExpr,
     },
+    FieldAssignment {
+        local: LocalId,
+        field: usize,
+        value: IrExpr,
+    },
     Print {
         value: IrExpr,
     },
@@ -88,6 +107,14 @@ pub enum IrExprKind {
     },
     BoolLiteral(bool),
     Local(LocalId),
+    FieldAccess {
+        base: Box<IrExpr>,
+        field: usize,
+    },
+    StructLiteral {
+        struct_id: StructId,
+        fields: Vec<IrExpr>,
+    },
     Call {
         function: FunctionId,
         arguments: Vec<IrExpr>,
@@ -141,6 +168,30 @@ impl fmt::Display for LowerError {
 impl std::error::Error for LowerError {}
 
 pub fn lower(program: &Program, type_info: &TypeInfo) -> Result<IrProgram, LowerError> {
+    let structs = program
+        .structs
+        .iter()
+        .enumerate()
+        .map(|(index, declaration)| {
+            let id = StructId(index);
+            let fields = declaration
+                .fields
+                .iter()
+                .map(|field| {
+                    Ok(IrStructField {
+                        name: field.name,
+                        ty: lower_type(type_info, field.ty)?,
+                    })
+                })
+                .collect::<Result<_, LowerError>>()?;
+            Ok(IrStruct {
+                id,
+                name: declaration.name,
+                fields,
+            })
+        })
+        .collect::<Result<_, LowerError>>()?;
+
     let functions = program
         .functions
         .iter()
@@ -161,7 +212,7 @@ pub fn lower(program: &Program, type_info: &TypeInfo) -> Result<IrProgram, Lower
                     Ok(IrParameter {
                         id: local_id(type_info, parameter.name)?,
                         name: parameter.name,
-                        ty: lower_type(parameter.ty),
+                        ty: lower_type(type_info, parameter.ty)?,
                         span: parameter.span,
                     })
                 })
@@ -171,7 +222,7 @@ pub fn lower(program: &Program, type_info: &TypeInfo) -> Result<IrProgram, Lower
                 id,
                 name: function.name,
                 parameters,
-                return_type: lower_type(function.return_type),
+                return_type: lower_type(type_info, function.return_type)?,
                 body: lower_block(&function.body, type_info)?,
                 span: function.span,
             })
@@ -179,6 +230,7 @@ pub fn lower(program: &Program, type_info: &TypeInfo) -> Result<IrProgram, Lower
         .collect::<Result<_, LowerError>>()?;
 
     Ok(IrProgram {
+        structs,
         functions,
         span: program.span,
     })
@@ -204,6 +256,11 @@ fn lower_statement(statement: &Statement, type_info: &TypeInfo) -> Result<IrStat
         },
         StatementKind::Assignment { name, value } => IrStatementKind::Assignment {
             local: local_id(type_info, *name)?,
+            value: lower_expression(value, type_info)?,
+        },
+        StatementKind::FieldAssignment { base, field, value } => IrStatementKind::FieldAssignment {
+            local: local_id(type_info, *base)?,
+            field: field_index(type_info, *field)?,
             value: lower_expression(value, type_info)?,
         },
         StatementKind::Print { value } => IrStatementKind::Print {
@@ -244,6 +301,37 @@ fn lower_expression(expression: &Expr, type_info: &TypeInfo) -> Result<IrExpr, L
         ExprKind::StringLiteral { literal } => IrExprKind::StringLiteral { literal: *literal },
         ExprKind::BoolLiteral(value) => IrExprKind::BoolLiteral(*value),
         ExprKind::Variable { name } => IrExprKind::Local(local_id(type_info, *name)?),
+        ExprKind::FieldAccess { base, field } => IrExprKind::FieldAccess {
+            base: Box::new(lower_expression(base, type_info)?),
+            field: field_index(type_info, *field)?,
+        },
+        ExprKind::StructLiteral { name, fields } => {
+            let struct_id = struct_id(type_info, *name)?;
+            let field_count = type_info
+                .structs
+                .get(struct_id.0)
+                .map_or(0, |definition| definition.fields.len());
+            let mut lowered = vec![None; field_count];
+            for initializer in fields {
+                let (declared_struct, index) = field_resolution(type_info, initializer.name)?;
+                if declared_struct != struct_id {
+                    return Err(LowerError {
+                        span: initializer.name,
+                        message: "field initializer resolves to a different struct",
+                    });
+                }
+                let value = lower_expression(&initializer.value, type_info)?;
+                lowered[index] = Some(value);
+            }
+            let fields = lowered
+                .into_iter()
+                .collect::<Option<Vec<_>>>()
+                .ok_or(LowerError {
+                    span: *name,
+                    message: "struct literal is missing a field initializer",
+                })?;
+            IrExprKind::StructLiteral { struct_id, fields }
+        }
         ExprKind::Call { name, arguments } => IrExprKind::Call {
             function: function_id(type_info, *name)?,
             arguments: arguments
@@ -283,7 +371,7 @@ fn lower_expression(expression: &Expr, type_info: &TypeInfo) -> Result<IrExpr, L
 fn function_id(type_info: &TypeInfo, span: Span) -> Result<FunctionId, LowerError> {
     match type_info.symbols.get(&span) {
         Some(SymbolId::Function(id)) => Ok(*id),
-        Some(SymbolId::Local(_)) => Err(LowerError {
+        Some(SymbolId::Local(_) | SymbolId::Struct(_)) => Err(LowerError {
             span,
             message: "expected a function resolution",
         }),
@@ -294,10 +382,39 @@ fn function_id(type_info: &TypeInfo, span: Span) -> Result<FunctionId, LowerErro
     }
 }
 
+fn struct_id(type_info: &TypeInfo, span: Span) -> Result<StructId, LowerError> {
+    match type_info.symbols.get(&span) {
+        Some(SymbolId::Struct(id)) => Ok(*id),
+        Some(SymbolId::Function(_) | SymbolId::Local(_)) => Err(LowerError {
+            span,
+            message: "expected a struct resolution",
+        }),
+        None => Err(LowerError {
+            span,
+            message: "missing struct resolution",
+        }),
+    }
+}
+
+fn field_resolution(type_info: &TypeInfo, span: Span) -> Result<(StructId, usize), LowerError> {
+    type_info
+        .field_resolutions
+        .get(&span)
+        .copied()
+        .ok_or(LowerError {
+            span,
+            message: "missing struct field resolution",
+        })
+}
+
+fn field_index(type_info: &TypeInfo, span: Span) -> Result<usize, LowerError> {
+    Ok(field_resolution(type_info, span)?.1)
+}
+
 fn local_id(type_info: &TypeInfo, span: Span) -> Result<LocalId, LowerError> {
     match type_info.symbols.get(&span) {
         Some(SymbolId::Local(id)) => Ok(*id),
-        Some(SymbolId::Function(_)) => Err(LowerError {
+        Some(SymbolId::Function(_) | SymbolId::Struct(_)) => Err(LowerError {
             span,
             message: "expected a local resolution",
         }),
@@ -308,12 +425,15 @@ fn local_id(type_info: &TypeInfo, span: Span) -> Result<LocalId, LowerError> {
     }
 }
 
-fn lower_type(type_ref: TypeRef) -> Type {
-    match type_ref.kind {
-        TypeKind::Int => Type::Int,
-        TypeKind::Bool => Type::Bool,
-        TypeKind::String => Type::String,
-    }
+fn lower_type(type_info: &TypeInfo, type_ref: TypeRef) -> Result<Type, LowerError> {
+    type_info
+        .type_refs
+        .get(&type_ref.span)
+        .copied()
+        .ok_or(LowerError {
+            span: type_ref.span,
+            message: "missing resolved type information",
+        })
 }
 
 fn lower_unary_operator(operator: UnaryOperator) -> IrUnaryOperator {
@@ -428,5 +548,57 @@ mod tests {
         let error = lower(&program, &TypeInfo::default()).expect_err("metadata is missing");
         assert_eq!(error.span, program.functions[0].name);
         assert_eq!(error.message, "missing function resolution");
+    }
+
+    #[test]
+    fn lowers_struct_declarations_literals_and_field_operations() {
+        let ir = lower_source(
+            "struct Point { x: int, y: bool }
+             fn main() -> int {
+                 let p = Point { y: true, x: 1 };
+                 p.x = p.x + 1;
+                 return p.x;
+             }",
+        );
+
+        assert_eq!(ir.structs.len(), 1);
+        assert_eq!(ir.structs[0].fields[0].ty, Type::Int);
+        assert_eq!(ir.structs[0].fields[1].ty, Type::Bool);
+
+        let statements = &ir.functions[0].body.statements;
+        let IrStatementKind::Let {
+            initializer:
+                IrExpr {
+                    kind: IrExprKind::StructLiteral { struct_id, fields },
+                    ty,
+                    ..
+                },
+            ..
+        } = &statements[0].kind
+        else {
+            panic!("expected a struct literal initializer");
+        };
+        assert_eq!(*struct_id, StructId(0));
+        assert_eq!(*ty, Type::Struct(StructId(0)));
+        assert_eq!(fields.len(), 2);
+        // Fields are reordered into declaration order.
+        assert!(matches!(fields[0].kind, IrExprKind::IntegerLiteral { .. }));
+        assert!(matches!(fields[1].kind, IrExprKind::BoolLiteral(true)));
+
+        assert!(matches!(
+            statements[1].kind,
+            IrStatementKind::FieldAssignment { field: 0, .. }
+        ));
+        let IrStatementKind::Return {
+            value:
+                IrExpr {
+                    kind: IrExprKind::FieldAccess { field: 0, .. },
+                    ty: Type::Int,
+                    ..
+                },
+        } = &statements[2].kind
+        else {
+            panic!("expected a field access return value");
+        };
     }
 }

@@ -11,11 +11,15 @@ functions, control flow, comments, and printing.
 - `bool` has the values `true` and `false`.
 - `string` is a sequence of characters written between double quotes. Strings
   cannot contain a quote or a line break; this version has no escape sequences.
+- A struct is a named record declared with `struct Name { ... }`. Its fields
+  have type `int`, `bool`, or `string` in this version. Struct values are copied
+  on assignment and can be read and written field by field.
 
 ## Bindings and statements
 
 `let name = expression;` creates a mutable local binding. Its type is inferred
 from the initializer. Reassign an existing local with `name = expression;`.
+A struct field is assigned with `name.field = expression;`.
 Statements end with `;`, including `return` and `print`.
 
 Functions are declared at the top level, have typed parameters and an explicit
@@ -40,6 +44,10 @@ local name twice.
   must be `bool`.
 - Function arguments must match the declared parameter types and count.
   Returned values must match the function's declared return type.
+- A struct literal must name every field exactly once; each value must match the
+  declared field type. Reading an unknown field is an error.
+- Struct values cannot be printed, compared with `==`/`!=`, passed as function
+  arguments, or returned from functions in this version.
 - Every function must return a value on every path. An `if` is guaranteed to
   return only when it has an `else` and both branches return. A `while` loop
   does not guarantee a return.
@@ -55,15 +63,19 @@ by `=` is an assignment; otherwise it starts an expression statement. This
 distinction needs at most two tokens of lookahead and no token rewind.
 
 ```ebnf
-program          = { function } ;
+program          = { struct_declaration | function } ;
+struct_declaration = "struct", IDENT, "{", [ struct_fields ], "}" ;
+struct_fields    = struct_field, { ",", struct_field }, [ "," ] ;
+struct_field     = IDENT, ":", type ;
 function         = "fn", IDENT, "(", [ parameters ], ")", "->", type, block ;
 parameters       = parameter, { ",", parameter } ;
 parameter        = IDENT, ":", type ;
-type             = "int" | "bool" | "string" ;
+type             = "int" | "bool" | "string" | IDENT ;
 
 block            = "{", { statement }, "}" ;
 statement        = let_statement
                  | assignment
+                 | field_assignment
                  | print_statement
                  | if_statement
                  | while_statement
@@ -71,6 +83,7 @@ statement        = let_statement
                  | expression_statement ;
 let_statement    = "let", IDENT, "=", expression, ";" ;
 assignment       = IDENT, "=", expression, ";" ;
+field_assignment = IDENT, ".", IDENT, "=", expression, ";" ;
 print_statement  = "print", "(", expression, ")", ";" ;
 if_statement     = "if", "(", expression, ")", block,
                    [ "else", block ] ;
@@ -86,24 +99,28 @@ comparison       = additive, { ( "<" | "<=" | ">" | ">=" ), additive } ;
 additive         = multiplicative, { ( "+" | "-" ), multiplicative } ;
 multiplicative   = unary, { ( "*" | "/" | "%" ), unary } ;
 unary            = ( "!" | "-" ), unary | primary ;
-primary          = INT_LITERAL
+primary          = atom, { ".", IDENT } ;
+atom             = INT_LITERAL
                  | STRING_LITERAL
                  | "true"
                  | "false"
                  | IDENT, [ "(", [ arguments ], ")" ]
+                 | IDENT, "{", [ struct_initializers ], "}"
                  | "(", expression, ")" ;
+struct_initializers = struct_initializer, { ",", struct_initializer }, [ "," ] ;
+struct_initializer  = IDENT, ":", expression ;
 arguments        = expression, { ",", expression } ;
 ```
 
 ## Keywords and operators
 
-Keywords: `fn`, `let`, `if`, `else`, `while`, `return`, `print`, `int`, `bool`,
-`string`, `true`, `false`.
+Keywords: `fn`, `struct`, `let`, `if`, `else`, `while`, `return`, `print`,
+`int`, `bool`, `string`, `true`, `false`.
 
 Operators: `+`, `-`, `*`, `/`, `%`, `!`, `=`, `==`, `!=`, `<`, `<=`, `>`, `>=`,
 `&&`, `||`, `->`.
 
-Punctuation: `(`, `)`, `{`, `}`, `,`, `:`, `;`.
+Punctuation: `(`, `)`, `{`, `}`, `,`, `.`, `:`, `;`.
 
 ## Operator precedence
 
@@ -200,7 +217,28 @@ fn main() -> int {
 }
 ```
 
+### Structs
+
+```axl
+struct Point {
+    x: int,
+    y: int,
+}
+
+fn main() -> int {
+    let p = Point { x: 1, y: 2 };
+    p.x = p.x + 10;
+    let copy = p;
+    copy.y = 99;
+    print(p.x);
+    print(p.y);
+    print(copy.y);
+    return 0;
+}
+```
+
 ## Future features
 
-Structs, modules, per-request memory arenas, async, and HTTP routing are planned
+Modules, nested structs, struct function arguments and returns, per-request
+memory arenas, async, and HTTP routing are planned.
 for future versions and are not designed by this specification.

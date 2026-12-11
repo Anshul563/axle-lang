@@ -22,7 +22,22 @@ impl Span {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Program {
+    pub structs: Vec<StructDecl>,
     pub functions: Vec<Function>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructDecl {
+    pub name: Span,
+    pub fields: Vec<StructField>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructField {
+    pub name: Span,
+    pub ty: TypeRef,
     pub span: Span,
 }
 
@@ -53,6 +68,7 @@ pub enum TypeKind {
     Int,
     Bool,
     String,
+    Named(Span),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +91,11 @@ pub enum StatementKind {
     },
     Assignment {
         name: Span,
+        value: Expr,
+    },
+    FieldAssignment {
+        base: Span,
+        field: Span,
         value: Expr,
     },
     Print {
@@ -115,6 +136,14 @@ pub enum ExprKind {
     Variable {
         name: Span,
     },
+    FieldAccess {
+        base: Box<Expr>,
+        field: Span,
+    },
+    StructLiteral {
+        name: Span,
+        fields: Vec<FieldInitializer>,
+    },
     Call {
         name: Span,
         arguments: Vec<Expr>,
@@ -128,6 +157,12 @@ pub enum ExprKind {
         operator: BinaryOperator,
         right: Box<Expr>,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldInitializer {
+    pub name: Span,
+    pub value: Expr,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -213,22 +248,65 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_program(mut self) -> Result<Program, ParseError> {
+        let mut structs = Vec::new();
         let mut functions = Vec::new();
         while !self.is_at_end() {
-            functions.push(self.parse_function()?);
+            match self.current_token().kind {
+                TokenKind::Struct => structs.push(self.parse_struct()?),
+                _ => functions.push(self.parse_function()?),
+            }
         }
 
-        let start = functions.first().map_or(0, |function| function.span.offset);
-        let end = functions
+        let start = structs
+            .first()
+            .map(|declaration| declaration.span.offset)
+            .into_iter()
+            .chain(functions.first().map(|function| function.span.offset))
+            .min()
+            .unwrap_or(0);
+        let end = structs
             .last()
-            .map_or(start, |function| function.span.end());
+            .map(|declaration| declaration.span.end())
+            .into_iter()
+            .chain(functions.last().map(|function| function.span.end()))
+            .max()
+            .unwrap_or(start);
 
         Ok(Program {
+            structs,
             functions,
             span: Span {
                 offset: start,
                 length: end - start,
             },
+        })
+    }
+
+    fn parse_struct(&mut self) -> Result<StructDecl, ParseError> {
+        let start = self.expect(TokenKind::Struct, "`struct`")?;
+        let name = self.expect(TokenKind::Identifier, "struct name")?;
+        self.expect(TokenKind::LeftBrace, "`{`")?;
+
+        let mut fields = Vec::new();
+        while !self.check(TokenKind::RightBrace) && !self.is_at_end() {
+            let field_name = self.expect(TokenKind::Identifier, "field name")?;
+            self.expect(TokenKind::Colon, "`:`")?;
+            let ty = self.parse_type()?;
+            fields.push(StructField {
+                name: token_span(&field_name),
+                span: Span::cover(token_span(&field_name), ty.span),
+                ty,
+            });
+            if !self.take_if(TokenKind::Comma) {
+                break;
+            }
+        }
+
+        let end = self.expect(TokenKind::RightBrace, "`}`")?;
+        Ok(StructDecl {
+            name: token_span(&name),
+            fields,
+            span: Span::cover(token_span(&start), token_span(&end)),
         })
     }
 
@@ -277,7 +355,10 @@ impl<'a> Parser<'a> {
             TokenKind::Int => TypeKind::Int,
             TokenKind::Bool => TypeKind::Bool,
             TokenKind::String => TypeKind::String,
-            _ => return Err(self.unexpected("type (`int`, `bool`, or `string`)")),
+            TokenKind::Identifier => TypeKind::Named(token_span(&token)),
+            _ => {
+                return Err(self.unexpected("type (`int`, `bool`, `string`, or a struct name)"));
+            }
         };
         self.advance();
         Ok(TypeRef {
@@ -310,6 +391,13 @@ impl<'a> Parser<'a> {
             TokenKind::Identifier if self.peek_token(1).kind == TokenKind::Equal => {
                 self.parse_assignment()
             }
+            TokenKind::Identifier
+                if self.peek_token(1).kind == TokenKind::Dot
+                    && self.peek_token(2).kind == TokenKind::Identifier
+                    && self.peek_token(3).kind == TokenKind::Equal =>
+            {
+                self.parse_field_assignment()
+            }
             _ => self.parse_expression_statement(),
         }
     }
@@ -338,6 +426,23 @@ impl<'a> Parser<'a> {
         Ok(Statement {
             span: Span::cover(start, token_span(&end)),
             kind: StatementKind::Assignment { name: start, value },
+        })
+    }
+
+    fn parse_field_assignment(&mut self) -> Result<Statement, ParseError> {
+        let base = self.expect(TokenKind::Identifier, "binding name")?;
+        self.expect(TokenKind::Dot, "`.`")?;
+        let field = self.expect(TokenKind::Identifier, "field name")?;
+        self.expect(TokenKind::Equal, "`=`")?;
+        let value = self.parse_expression()?;
+        let end = self.expect(TokenKind::Semicolon, "`;`")?;
+        Ok(Statement {
+            span: Span::cover(token_span(&base), token_span(&end)),
+            kind: StatementKind::FieldAssignment {
+                base: token_span(&base),
+                field: token_span(&field),
+                value,
+            },
         })
     }
 
@@ -496,6 +601,22 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_primary(&mut self) -> Result<Expr, ParseError> {
+        let mut expression = self.parse_atom()?;
+        while self.take_if(TokenKind::Dot) {
+            let field = self.expect(TokenKind::Identifier, "field name")?;
+            let span = Span::cover(expression.span, token_span(&field));
+            expression = Expr {
+                kind: ExprKind::FieldAccess {
+                    base: Box::new(expression),
+                    field: token_span(&field),
+                },
+                span,
+            };
+        }
+        Ok(expression)
+    }
+
+    fn parse_atom(&mut self) -> Result<Expr, ParseError> {
         let token = self.current_token();
         match token.kind {
             TokenKind::IntLiteral => {
@@ -536,6 +657,33 @@ impl<'a> Parser<'a> {
     fn parse_identifier_expression(&mut self) -> Result<Expr, ParseError> {
         let name = self.advance();
         let name_span = token_span(&name);
+
+        if self.take_if(TokenKind::LeftBrace) {
+            let mut fields = Vec::new();
+            if !self.check(TokenKind::RightBrace) {
+                loop {
+                    let field_name = self.expect(TokenKind::Identifier, "field name")?;
+                    self.expect(TokenKind::Colon, "`:`")?;
+                    let value = self.parse_expression()?;
+                    fields.push(FieldInitializer {
+                        name: token_span(&field_name),
+                        value,
+                    });
+                    if !self.take_if(TokenKind::Comma) {
+                        break;
+                    }
+                }
+            }
+            let end = self.expect(TokenKind::RightBrace, "`}`")?;
+            return Ok(Expr {
+                kind: ExprKind::StructLiteral {
+                    name: name_span,
+                    fields,
+                },
+                span: Span::cover(name_span, token_span(&end)),
+            });
+        }
+
         if !self.take_if(TokenKind::LeftParen) {
             return Ok(Expr {
                 kind: ExprKind::Variable { name: name_span },
@@ -760,6 +908,40 @@ mod tests {
             &source[value.span.offset..value.span.offset + value.span.length],
             "(42)"
         );
+    }
+
+    #[test]
+    fn parses_struct_declarations_literals_access_and_assignment() {
+        let program = parse(
+            "struct Point { x: int, y: int }
+             fn main() -> int {
+                 let p = Point { y: 2, x: 1 };
+                 p.x = p.y + 3;
+                 return p.x;
+             }",
+        )
+        .unwrap();
+
+        assert_eq!(program.structs.len(), 1);
+        assert_eq!(program.structs[0].fields.len(), 2);
+
+        let statements = &program.functions[0].body.statements;
+        let StatementKind::Let { initializer, .. } = &statements[0].kind else {
+            panic!("expected let statement");
+        };
+        let ExprKind::StructLiteral { fields, .. } = &initializer.kind else {
+            panic!("expected struct literal");
+        };
+        assert_eq!(fields.len(), 2);
+        assert!(matches!(
+            statements[1].kind,
+            StatementKind::FieldAssignment { .. }
+        ));
+
+        let StatementKind::Return { value } = &statements[2].kind else {
+            panic!("expected return statement");
+        };
+        assert!(matches!(value.kind, ExprKind::FieldAccess { .. }));
     }
 
     #[test]
