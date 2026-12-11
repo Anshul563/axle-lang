@@ -1,0 +1,43 @@
+{
+  "scopeName": "source.axle",
+  "patterns": [
+    {"include": "#comments"},
+    {"include": "#keywords"},
+    {"include": "#types"},
+    {"include": "#strings"},
+    {"include": "#numbers"}
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [{
+        "name": "comment.line.double-slash.axle",
+        "match": "//.*$"
+      }]
+    },
+    "keywords": {
+      "patterns": [{
+        "name": "keyword.control.axle",
+        "match": "\\b(async|await|fn|if|else|while|return|let|print|import|mod|pub|as|spawn|run|sleep)\\b"
+      }]
+    },
+    "types": {
+      "patterns": [{
+        "name": "storage.type.axle",
+        "match": "\\b(int|bool|string|task|vec|struct|Json|Map|Set|HttpRequest|HttpResponse|HttpRouter|HttpServer)\\b"
+      }]
+    },
+    "strings": {
+      "patterns": [{
+        "name": "string.quoted.double.axle",
+        "begin": "\"",
+        "end": "\""
+      }]
+    },
+    "numbers": {
+      "patterns": [{
+        "name": "constant.numeric.axle",
+        "match": "\\b[0-9]+\\b"
+      }]
+    }
+  }
+}

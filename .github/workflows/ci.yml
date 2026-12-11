@@ -25,6 +25,13 @@ jobs:
           cc -std=c11 -Wall -Wextra -Werror runtime/axle_runtime.c runtime/axle_runtime_test.c -o /tmp/axle-runtime-test
           /tmp/axle-runtime-test
         working-directory: axle-compiler
+      - name: HTTP and stdlib runtime tests
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror runtime/axle_http.c runtime/axle_http_test.c -o /tmp/axle-http-test
+          /tmp/axle-http-test
+          cc -std=c11 -Wall -Wextra -Werror runtime/axle_stdlib.c runtime/axle_stdlib_test.c -o /tmp/axle-stdlib-test
+          /tmp/axle-stdlib-test
+        working-directory: axle-compiler
       - name: Install QBE
         run: |
           sudo apt-get update
@@ -36,6 +43,14 @@ jobs:
         working-directory: axle-compiler
       - name: Language test suite
         run: cargo run --quiet -p axle_cli --bin axle -- test ../tests/cases
+        working-directory: axle-compiler
+      - name: Ecosystem smoke tests
+        run: |
+          cargo run --quiet -p axle_cli --bin axle -- fuzz ../examples/hello.axl
+          cargo run --quiet -p axle_cli --bin axle -- bench ../examples/hello.axl
+          cargo run --quiet -p axle_cli --bin axle -- c ../examples/factorial.axl > /tmp/factorial.c
+          cc -std=c11 -Wall -Wextra -Werror /tmp/factorial.c -o /tmp/factorial-native
+          test "$(/tmp/factorial-native)" = "120"
         working-directory: axle-compiler
 
   web:

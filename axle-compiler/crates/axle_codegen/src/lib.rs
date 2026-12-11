@@ -49,6 +49,285 @@ pub fn emit_qbe(program: &CfgProgram, source: &str) -> Result<String, CodegenErr
     emit_qbe_unit(program, source, None, None, true, false)
 }
 
+/// Emits a small dependency-free C backend for scalar Axle programs.
+/// This is the first native backend written inside the Axle compiler itself;
+/// aggregate, async, and service instructions remain QBE-only.
+pub fn emit_c(program: &CfgProgram, source: &str) -> Result<String, CodegenError> {
+    let mut output = String::from(
+        "#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n\n",
+    );
+    let mut main_id = None;
+    for function in &program.functions {
+        let name = source_text(source, function.name)?;
+        if name == "main" {
+            main_id = Some(function.id.0);
+        }
+        if function.parameters.len() > 8 {
+            return Err(CodegenError {
+                span: function.name,
+                message: "own native backend supports at most 8 parameters".to_owned(),
+            });
+        }
+        let return_c = c_scalar_type(function.return_type);
+        write!(output, "{return_c} axle_fn{}(", function.id.0)
+            .expect("writing to a String cannot fail");
+        for (index, parameter) in function.parameters.iter().enumerate() {
+            if index != 0 {
+                output.push_str(", ");
+            }
+            write!(
+                output,
+                "{} p{}",
+                c_scalar_type(parameter.ty),
+                parameter.index
+            )
+            .expect("writing to a String cannot fail");
+        }
+        output.push_str(") {\n");
+        for local in &function.locals {
+            if c_scalar_type(local.ty) == "void*" {
+                return Err(CodegenError {
+                    span: local.name,
+                    message: "own native backend does not support aggregate locals".to_owned(),
+                });
+            }
+            writeln!(output, "    {} local{};", c_scalar_type(local.ty), local.id.0)
+                .expect("writing to a String cannot fail");
+        }
+        for parameter in &function.parameters {
+            writeln!(
+                output,
+                "    local{} = p{};",
+                parameter.local.0,
+                parameter.index
+            )
+            .expect("writing to a String cannot fail");
+        }
+        writeln!(output, "    goto block{};", function.entry.0)
+            .expect("writing to a String cannot fail");
+        let mut referenced_blocks = std::collections::HashSet::new();
+        referenced_blocks.insert(function.entry);
+        for block in &function.blocks {
+            match &block.terminator {
+                Terminator::Goto(target) => {
+                    referenced_blocks.insert(*target);
+                }
+                Terminator::Branch {
+                    then_block,
+                    else_block,
+                    ..
+                } => {
+                    referenced_blocks.insert(*then_block);
+                    referenced_blocks.insert(*else_block);
+                }
+                Terminator::Return(_) | Terminator::Unreachable => {}
+            }
+        }
+        for block in &function.blocks {
+            if referenced_blocks.contains(&block.id) {
+                writeln!(output, "block{}:", block.id.0)
+                    .expect("writing to a String cannot fail");
+            } else {
+                writeln!(output, "/* block{} */", block.id.0)
+                    .expect("writing to a String cannot fail");
+            }
+            for instruction in &block.instructions {
+                emit_c_instruction(instruction, source, &mut output)?;
+            }
+            match &block.terminator {
+                Terminator::Goto(target) => {
+                    writeln!(output, "    goto block{};", target.0)
+                        .expect("writing to a String cannot fail");
+                }
+                Terminator::Branch {
+                    condition,
+                    then_block,
+                    else_block,
+                } => {
+                    writeln!(
+                        output,
+                        "    if (v{}) goto block{}; else goto block{};",
+                        condition.0, then_block.0, else_block.0
+                    )
+                    .expect("writing to a String cannot fail");
+                }
+                Terminator::Return(value) => {
+                    writeln!(output, "    return v{};", value.0)
+                        .expect("writing to a String cannot fail");
+                }
+                Terminator::Unreachable => {
+                    output.push_str("    abort();\n");
+                }
+            }
+        }
+        output.push_str("}\n\n");
+        let _ = name;
+    }
+    let main_id = main_id.ok_or_else(|| CodegenError {
+        span: program.span,
+        message: "own native backend requires a main function".to_owned(),
+    })?;
+    output.push_str(&format!(
+        "int main(void) {{\n\
+    int64_t status = axle_fn{}();\n\
+    return (int)status;\n\
+}}\n",
+        main_id
+    ));
+    Ok(output)
+}
+
+fn c_scalar_type(ty: Type) -> &'static str {
+    match ty {
+        Type::Int => "int64_t",
+        Type::Bool => "int32_t",
+        Type::String => "const char*",
+        _ => "void*",
+    }
+}
+
+fn source_text(source: &str, span: Span) -> Result<&str, CodegenError> {
+    let end = span
+        .offset
+        .checked_add(span.length)
+        .ok_or_else(|| CodegenError {
+            span,
+            message: "source span overflow".to_owned(),
+        })?;
+    source.get(span.offset..end).ok_or_else(|| CodegenError {
+        span,
+        message: "source span is outside the input".to_owned(),
+    })
+}
+
+fn emit_c_instruction(
+    instruction: &Instruction,
+    source: &str,
+    output: &mut String,
+) -> Result<(), CodegenError> {
+    match &instruction.kind {
+        InstructionKind::Constant { result, ty, value } => {
+            let text = match value {
+                Constant::IntegerLiteral(span) => source_text(source, *span)?.to_owned(),
+                Constant::Integer(value) => value.to_string(),
+                Constant::Bool(value) => usize::from(*value).to_string(),
+                Constant::StringLiteral(span) => {
+                    let literal = source_text(source, *span)?;
+                    literal.to_owned()
+                }
+            };
+            writeln!(
+                output,
+                "    {} v{} = {};",
+                c_scalar_type(*ty),
+                result.0,
+                text
+            )
+            .expect("writing to a String cannot fail");
+        }
+        InstructionKind::LoadLocal { result, local, ty } => {
+            writeln!(
+                output,
+                "    {} v{} = local{};",
+                c_scalar_type(*ty),
+                result.0,
+                local.0
+            )
+            .expect("writing to a String cannot fail");
+        }
+        InstructionKind::StoreLocal { local, value } => {
+            writeln!(output, "    local{} = v{};", local.0, value.0)
+                .expect("writing to a String cannot fail");
+        }
+        InstructionKind::Call {
+            result,
+            function,
+            arguments,
+            ty,
+        } => {
+            write!(
+                output,
+                "    {} v{} = axle_fn{}(",
+                c_scalar_type(*ty),
+                result.0,
+                function.0
+            )
+            .expect("writing to a String cannot fail");
+            for (index, argument) in arguments.iter().enumerate() {
+                if index != 0 {
+                    output.push_str(", ");
+                }
+                write!(output, "v{}", argument.0).expect("writing to a String cannot fail");
+            }
+            output.push_str(");\n");
+        }
+        InstructionKind::Unary {
+            result,
+            operator,
+            operand,
+            ty,
+        } => {
+            let expression = match operator {
+                IrUnaryOperator::Negate => format!("-v{}", operand.0),
+                IrUnaryOperator::Not => format!("!v{}", operand.0),
+            };
+            writeln!(
+                output,
+                "    {} v{} = {};",
+                c_scalar_type(*ty),
+                result.0,
+                expression
+            )
+            .expect("writing to a String cannot fail");
+        }
+        InstructionKind::Binary {
+            result,
+            operator,
+            left,
+            right,
+            ty,
+        } => {
+            let symbol = match operator {
+                IrBinaryOperator::Add => "+",
+                IrBinaryOperator::Subtract => "-",
+                IrBinaryOperator::Multiply => "*",
+                IrBinaryOperator::Divide => "/",
+                IrBinaryOperator::Remainder => "%",
+                IrBinaryOperator::Equal => "==",
+                IrBinaryOperator::NotEqual => "!=",
+                IrBinaryOperator::Less => "<",
+                IrBinaryOperator::LessEqual => "<=",
+                IrBinaryOperator::Greater => ">",
+                IrBinaryOperator::GreaterEqual => ">=",
+                IrBinaryOperator::And => "&&",
+                IrBinaryOperator::Or => "||",
+            };
+            writeln!(
+                output,
+                "    {} v{} = v{} {} v{};",
+                c_scalar_type(*ty),
+                result.0,
+                left.0,
+                symbol,
+                right.0
+            )
+            .expect("writing to a String cannot fail");
+        }
+        InstructionKind::Print { value } => {
+            writeln!(output, "    printf(\"%lld\\n\", (long long)v{});", value.0)
+                .expect("writing to a String cannot fail");
+        }
+        InstructionKind::Phi { .. } => {}
+        _ => {
+            return Err(CodegenError {
+                span: instruction.span,
+                message: "own native backend does not support this instruction".to_owned(),
+            });
+        }
+    }
+    Ok(())
+}
+
 pub fn emit_qbe_modules(
     program: &CfgProgram,
     source: &str,

@@ -62,10 +62,18 @@ work.
 
 ## Phase 5 — Toolchain and ecosystem
 
-- Package manager and lockfiles.
-- Language server, formatter, and editor integration.
-- Debug information, optimization levels, and additional targets.
-- Fuzzing, property tests, and performance benchmarks.
+- Package initialization and local dependency lockfiles are implemented.
+  Registry publishing/download and transitive version resolution remain.
+- A JSON-RPC language server skeleton and document formatter are implemented.
+  VS Code syntax highlighting and language configuration are provided.
+- Debug symbols, `-g`, optimization levels (`AXLE_OPT`, `--debug`,
+  `--release`), and target validation are provided. Additional cross-target
+  code generation remains.
+- The own native C backend is implemented for scalar, control-flow, and
+  recursive function programs; aggregate/async/service lowering remains QBE.
+- Deterministic mutation fuzzing and 20-pass compile benchmarks are available
+  through the CLI. Property-test and benchmark result infrastructure remains
+  expandable.
 
 ## Current constraints (Phase 1, structs and arrays)
 

@@ -151,6 +151,16 @@ and `http_serve(router, address, port)` build and run a bounded IPv4
 HTTP/1.1 server. The fourth route argument is a named function with signature
 `fn handler(request: HttpRequest, response: HttpResponse) -> int`.
 
+## Ecosystem commands
+
+`axle init [path]` creates a package manifest and entry point.
+`axle lock [path]` writes `axle.lock` with deterministic local dependency hashes.
+`axle fmt <path>` formats an Axle source file.
+`axle lsp` runs the JSON-RPC language server over standard I/O.
+`axle c <path>` emits C from the own scalar native backend.
+`axle fuzz <path>` performs bounded deterministic parser mutations.
+`axle bench <path>` times repeated type-check passes.
+
 ## Basic type rules
 
 The `axle check` command verifies types before later compiler stages run.

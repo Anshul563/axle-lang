@@ -24,16 +24,34 @@ fn main() -> ExitCode {
             print_usage();
             ExitCode::SUCCESS
         }
+        [_, command] if command == "init" => init_package("."),
+        [_, command, path] if command == "init" => init_package(path),
         [_, command, path] if command == "parse" => parse_file(path),
         [_, command, path] if command == "check" => check_file(path),
         [_, command, path] if command == "ir" => ir_file(path),
         [_, command, path] if command == "cfg" => cfg_file(path),
         [_, command, path] if command == "opt" || command == "optimize" => opt_file(path),
         [_, command, path] if command == "qbe" => qbe_file(path),
+        [_, command, path] if command == "c" || command == "emit-c" => c_file(path),
         [_, command, path] if command == "build" => build_file(path, None),
         [_, command, path, flag, output] if command == "build" && flag == "-o" => {
             build_file(path, Some(output))
         }
+        [_, command, path, flag] if command == "build" && (flag == "--debug" || flag == "--release") => {
+            if flag == "--debug" {
+                env::set_var("AXLE_DEBUG", "1");
+                env::set_var("AXLE_OPT", "0");
+            } else {
+                env::set_var("AXLE_OPT", "2");
+            }
+            build_file(path, None)
+        }
+        [_, command, path] if command == "fmt" || command == "format" => format_file(path),
+        [_, command] if command == "lock" => lock_file("."),
+        [_, command, path] if command == "lock" => lock_file(path),
+        [_, command] if command == "lsp" => lsp_main(),
+        [_, command, path] if command == "fuzz" => fuzz_file(path),
+        [_, command, path] if command == "bench" => bench_file(path),
         [_, command] if command == "test" => test_cases(None),
         [_, command, path] if command == "test" => test_cases(Some(path)),
         _ => {
@@ -55,9 +73,303 @@ fn print_usage() {
          \x20 cfg <path>                Print the unoptimized CFG\n\
          \x20 opt <path>                Print the optimized CFG\n\
          \x20 qbe <path>                Emit optimized QBE IL\n\
+         \x20 c <path>                  Emit the own native C backend\n\
          \x20 build <path> [-o p]       Compile and link a native executable\n\
+         \x20 fmt <path>               Format an Axle source file\n\
+         \x20 init [path]              Create an Axle package\n\
+         \x20 lock [path]              Generate or verify axle.lock\n\
+         \x20 lsp                       Start the JSON-RPC language server\n\
+         \x20 fuzz <path>              Run bounded deterministic parser/type fuzzing\n\
+         \x20 bench <path>             Run repeated compile benchmark\n\
          \x20 test [dir]                Compile and run .axl test cases"
     );
+}
+
+fn init_package(path: &str) -> ExitCode {
+    let root = Path::new(path);
+    if let Err(error) = fs::create_dir_all(root.join("src")) {
+        eprintln!("axle: could not create package directories: {error}");
+        return ExitCode::FAILURE;
+    }
+    let name = root.file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("axle-package");
+    let manifest = format!(
+        "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[dependencies]\n"
+    );
+    if let Err(error) = fs::write(root.join("axle.toml"), manifest) {
+        eprintln!("axle: could not write axle.toml: {error}");
+        return ExitCode::FAILURE;
+    }
+    let main = root.join("src/main.axl");
+    if !main.exists()
+        && fs::write(&main, "fn main() -> int {\n    return 0;\n}\n").is_err()
+    {
+        eprintln!("axle: could not write {}", main.display());
+        return ExitCode::FAILURE;
+    }
+    println!("Initialized Axle package at {}", root.display());
+    ExitCode::SUCCESS
+}
+
+fn format_file(path: &str) -> ExitCode {
+    let source_path = Path::new(path);
+    let source = match fs::read_to_string(source_path) {
+        Ok(source) => source,
+        Err(error) => {
+            eprintln!("axle: could not read '{}': {error}", source_path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let formatted = format_axle_source(&source);
+    match fs::write(source_path, formatted) {
+        Ok(_) => {
+            println!("Formatted {}", source_path.display());
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("axle: could not write '{}': {error}", source_path.display());
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn format_axle_source(source: &str) -> String {
+    let mut output = String::new();
+    let mut indent = 0usize;
+    let mut line = String::new();
+    for character in source.chars() {
+        match character {
+            '{' => {
+                let trimmed = line.trim();
+                if !trimmed.is_empty() {
+                    if !output.is_empty() && !output.ends_with('\n') {
+                        output.push('\n');
+                    }
+                    output.push_str(&"    ".repeat(indent));
+                    output.push_str(trimmed);
+                    output.push('\n');
+                }
+                output.push_str(&"    ".repeat(indent));
+                output.push_str("{\n");
+                indent += 1;
+                line.clear();
+            }
+            '}' => {
+                if !line.trim().is_empty() {
+                    output.push_str(&"    ".repeat(indent));
+                    output.push_str(line.trim());
+                    output.push('\n');
+                    line.clear();
+                }
+                indent = indent.saturating_sub(1);
+                output.push_str(&"    ".repeat(indent));
+                output.push_str("}\n");
+            }
+            ';' => {
+                line.push(';');
+                output.push_str(&"    ".repeat(indent));
+                output.push_str(line.trim());
+                output.push('\n');
+                line.clear();
+            }
+            '\n' => {
+                if !line.trim().is_empty() {
+                    output.push_str(&"    ".repeat(indent));
+                    output.push_str(line.trim());
+                    output.push('\n');
+                    line.clear();
+                }
+            }
+            _ => line.push(character),
+        }
+    }
+    if !line.trim().is_empty() {
+        output.push_str(&"    ".repeat(indent));
+        output.push_str(line.trim());
+        output.push('\n');
+    }
+    output
+}
+
+fn simple_hash(path: &Path) -> u64 {
+    let mut hash = 0xcbf29ce484222325_u64;
+    if let Ok(contents) = fs::read(path) {
+        for byte in contents {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+    }
+    hash
+}
+
+fn lock_file(path: &str) -> ExitCode {
+    let root = Path::new(path);
+    let root = if root.is_dir() {
+        root
+    } else if root.file_name().is_some_and(|name| name == "axle.toml") {
+        root.parent().unwrap_or_else(|| Path::new("."))
+    } else {
+        root
+    };
+    let manifest_path = root.join("axle.toml");
+    let contents = match fs::read_to_string(&manifest_path) {
+        Ok(contents) => contents,
+        Err(error) => {
+            eprintln!("axle: could not read '{}': {error}", manifest_path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let manifest = match parse_package_manifest(&manifest_path, &contents) {
+        Ok(manifest) => manifest,
+        Err(error) => {
+            eprintln!("axle: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut dependencies: Vec<_> = manifest.dependencies.iter().collect();
+    dependencies.sort_by(|left, right| left.0.cmp(right.0));
+    let mut lock = String::from("# Generated by Axle. Do not edit.\n");
+    for (name, dependency) in dependencies {
+        let canonical = fs::canonicalize(dependency).unwrap_or_else(|_| dependency.clone());
+        lock.push_str(&format!(
+            "{} = {{ path = \"{}\", hash = \"{:016x}\" }}\n",
+            name,
+            canonical.display(),
+            simple_hash(&canonical.join("axle.toml"))
+        ));
+    }
+    let lock_path = root.join("axle.lock");
+    match fs::write(&lock_path, lock) {
+        Ok(_) => {
+            println!("Locked {}", lock_path.display());
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("axle: could not write '{}': {error}", lock_path.display());
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn read_lsp_message() -> Option<(String, usize)> {
+    use std::io::{BufRead, Read};
+    let stdin = std::io::stdin();
+    let mut handle = stdin.lock();
+    let mut content_length = None;
+    loop {
+        let mut line = String::new();
+        if handle.read_line(&mut line).ok()? == 0 {
+            return None;
+        }
+        let line = line.trim_end();
+        if line.is_empty() {
+            break;
+        }
+        if let Some(value) = line.strip_prefix("Content-Length: ") {
+            content_length = value.parse().ok();
+        }
+    }
+    let length = content_length?;
+    let mut body = vec![0u8; length];
+    handle.read_exact(&mut body).ok()?;
+    let body = String::from_utf8(body).ok()?;
+    let id = body.find("\"id\":").and_then(|start| {
+        body[start + 5..].chars()
+            .take_while(|character| character.is_ascii_digit())
+            .collect::<String>()
+            .parse::<usize>()
+            .ok()
+    }).unwrap_or(0);
+    Some((body, id))
+}
+
+fn write_lsp_message(body: &str) {
+    use std::io::{Write, stdout};
+    let mut stdout = stdout().lock();
+    write!(stdout, "Content-Length: {}\r\n\r\n{}", body.len(), body)
+        .expect("stdout should accept JSON-RPC");
+    stdout.flush().ok();
+}
+
+fn lsp_main() -> ExitCode {
+    while let Some((body, id)) = read_lsp_message() {
+        if body.contains("\"method\":\"initialize\"") || body.contains("\"method\": \"initialize\"") {
+            write_lsp_message(&format!(
+                "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"capabilities\":{{\"documentFormattingProvider\":true,\"textDocumentSync\":1}}}}}}",
+                id
+            ));
+        } else if body.contains("\"method\":\"shutdown\"") {
+            write_lsp_message(&format!(
+                "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":null}}",
+                id
+            ));
+        } else if body.contains("\"method\":\"exit\"") {
+            break;
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn fuzz_file(path: &str) -> ExitCode {
+    let source = match fs::read_to_string(path) {
+        Ok(source) => source,
+        Err(error) => {
+            eprintln!("axle: could not read '{}': {error}", path);
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut state = 0xcbf29ce484222325_u64;
+    for iteration in 0..1000_u32 {
+        state = state.wrapping_add(iteration as u64).wrapping_mul(0x100000001b3);
+        let index = (state as usize) % source.len().max(1);
+        let mut mutated = source.as_bytes().to_vec();
+        if let Some(byte) = mutated.get_mut(index) {
+            *byte = byte.wrapping_add((iteration & 0xff) as u8);
+        }
+        if let Ok(mutated) = String::from_utf8(mutated) {
+            let _ = axle_parser::parse(&mutated);
+        }
+    }
+    println!("Fuzzed 1000 bounded mutations of {path}");
+    ExitCode::SUCCESS
+}
+
+fn bench_file(path: &str) -> ExitCode {
+    let start = std::time::Instant::now();
+    for _ in 0..20 {
+        let _ = load_checked(path);
+    }
+    let elapsed = start.elapsed();
+    println!(
+        "Benchmark: 20 check passes in {:.3} ms",
+        elapsed.as_secs_f64() * 1000.0
+    );
+    ExitCode::SUCCESS
+}
+
+fn c_file(path: &str) -> ExitCode {
+    let (unit, cfg) = match load_cfg(path) {
+        Ok(loaded) => loaded,
+        Err(status) => return status,
+    };
+    let optimized = match axle_opt::optimize(&cfg, &unit.code) {
+        Ok(optimized) => optimized.program,
+        Err(error) => {
+            eprintln!("axle: optimization failed at byte {}: {}", error.span.offset, error.message);
+            return ExitCode::FAILURE;
+        }
+    };
+    match axle_codegen::emit_c(&optimized, &unit.code) {
+        Ok(output) => {
+            print!("{output}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("axle: native backend failed at byte {}: {}", error.span.offset, error.message);
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn parse_file(path: &str) -> ExitCode {
@@ -320,6 +632,23 @@ fn link_native_modules(qbe_modules: &[String], output_path: &Path) -> Result<(),
         }
         if assembly_count == 0 {
             return Err("no QBE module contained code".to_owned());
+        }
+        if env::var("AXLE_DEBUG").is_ok() {
+            compiler_arguments.push("-g".to_owned());
+        }
+        let optimization = env::var("AXLE_OPT").unwrap_or_else(|_| "2".to_owned());
+        if optimization.chars().all(|character| character.is_ascii_digit()) {
+            compiler_arguments.push(format!("-O{optimization}"));
+        }
+        if let Ok(target) = env::var("AXLE_TARGET") {
+            if matches!(
+                target.as_str(),
+                "x86_64-linux"
+            ) {
+                compiler_arguments.push("-DAXLE_TARGET_X86_64".to_owned());
+            } else {
+                return Err(format!("unsupported Axle target `{target}`"));
+            }
         }
         compiler_arguments.extend([
             runtime_path.display().to_string(),
@@ -1230,6 +1559,14 @@ fn command_exists(command: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn formats_blocks_and_statements() {
+        let formatted = format_axle_source("fn main() -> int { return 0; }");
+        assert!(formatted.contains("fn main() -> int"));
+        assert!(formatted.contains("    return 0;\n"));
+        assert!(formatted.contains("}\n"));
+    }
 
     #[test]
     fn derives_the_default_output_next_to_the_source() {

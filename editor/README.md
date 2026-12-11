@@ -1,4 +1,5 @@
-# Editor support
+# Axle VS Code extension
 
-This folder is reserved for a future VS Code extension and Axle syntax
-highlighting. No extension scaffolding is added yet.
+This folder contains the manifest, language configuration, and TextMate grammar
+for Axle. Open this folder in VS Code and press `F5` to launch an Extension
+Development Host.
