@@ -8,8 +8,8 @@ work.
 ## Phase 1 — Data model
 
 - **Structs** (done for flat records): named record types with field access,
-  literals, assignment, copy semantics, and value parameters and returns.
-  Nested structs, printing, equality, and arena-managed copies are deferred.
+  literals, assignment, copy semantics, deep equality, and value parameters and
+  returns. Nested structs, printing, and arena-managed copies are deferred.
 - **Arrays**: fixed-size stack arrays (`[int; 3]`) with literals, indexing,
   index assignment, copy semantics, and value parameters and returns are done.
   Growable arrays backed by the runtime allocator are next.
@@ -55,15 +55,16 @@ pipeline stays sound:
 - Structs are values: assignment and `let` copy the fields.
 - Structs work as locals, field reads, field writes, parameters, and returns.
   Parameters and returns copy the record.
-- Struct printing and struct equality are rejected with explicit diagnostics.
+- Struct printing is rejected with an explicit diagnostic. Struct equality is
+  supported for matching field types.
 - Arrays have a fixed length and elements of type `int`, `bool`, or `string`.
   Nested arrays, arrays of structs, and growable arrays are not supported yet.
 - Array values are copied on assignment, parameter passing, and return. Indexes
-  are not bounds-checked.
-- Array printing and array equality are rejected like their struct
-  counterparts.
+  are bounds-checked at runtime.
+- Array printing is rejected with an explicit diagnostic. Array equality is
+  supported for matching fixed array types.
 - Strings support concatenation, `len`, and single-byte indexing. The builtin
-  `len` also works on fixed-size arrays. Indexes are not bounds-checked.
+  `len` also works on fixed-size arrays. Indexes are bounds-checked at runtime.
 
 ## Current constraints (Phase 2, imports)
 

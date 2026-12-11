@@ -18,6 +18,8 @@ jobs:
         working-directory: axle-compiler
       - run: cargo test --workspace
         working-directory: axle-compiler
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+        working-directory: axle-compiler
       - name: Install QBE
         run: |
           sudo apt-get update

@@ -852,6 +852,18 @@ impl<'a> Checker<'a> {
         let (Some(left_type), Some(right_type)) = (left_type, right_type) else {
             return None;
         };
+        if matches!(operator, BinaryOperator::Divide | BinaryOperator::Remainder)
+            && self.integer_expression_is_zero(right)
+        {
+            self.error(
+                right.span,
+                format!(
+                    "division or remainder by zero for operator `{}`",
+                    operator_text(operator)
+                ),
+            );
+            return None;
+        }
 
         match operator {
             BinaryOperator::Add if left_type == Type::String || right_type == Type::String => {
@@ -902,17 +914,7 @@ impl<'a> Checker<'a> {
             ),
             BinaryOperator::Equal | BinaryOperator::NotEqual => {
                 if left_type == right_type {
-                    match left_type {
-                        Type::Struct(_) => {
-                            self.error(span, "struct values cannot be compared".to_owned());
-                            None
-                        }
-                        Type::Array(_) => {
-                            self.error(span, "array values cannot be compared".to_owned());
-                            None
-                        }
-                        _ => Some(Type::Bool),
-                    }
+                    Some(Type::Bool)
                 } else {
                     self.error(
                         span,
@@ -1007,6 +1009,19 @@ impl<'a> Checker<'a> {
             .checked_add(span.length)
             .and_then(|end| self.source.get(span.offset..end))
             .unwrap_or("")
+    }
+
+    fn integer_expression_is_zero(&self, expression: &Expr) -> bool {
+        match &expression.kind {
+            ExprKind::IntegerLiteral { literal } => {
+                self.text(*literal).parse::<i64>().ok() == Some(0)
+            }
+            ExprKind::Unary {
+                operator: UnaryOperator::Negate,
+                operand,
+            } => self.integer_expression_is_zero(operand),
+            _ => false,
+        }
     }
 
     fn error(&mut self, span: Span, message: String) {
@@ -1273,18 +1288,31 @@ mod tests {
         assert!(errors
             .iter()
             .any(|error| error.message.contains("cannot print a struct value")));
+    }
 
-        let errors = check_source(
-            "struct Point { x: int }
-             fn main() -> bool {
-                 let p = Point { x: 1 };
-                 return p == p;
+    #[test]
+    fn accepts_struct_and_array_equality() {
+        check_source(
+            "struct Point { x: int, y: bool, label: string }
+             fn main() -> int {
+                 let a = Point { x: 1, y: true, label: \"a\" };
+                 let b = Point { x: 1, y: true, label: \"a\" };
+                 print(a == b);
+                 print(a != b);
+
+                 let left = [1, 2, 3];
+                 let right = [1, 2, 3];
+                 print(left == right);
+                 print(left != right);
+
+                 let flags = [true, false];
+                 print(flags == flags);
+                 let names = [\"Axle\", \"Lang\"];
+                 print(names == names);
+                 return 0;
              }",
         )
-        .unwrap_err();
-        assert!(errors
-            .iter()
-            .any(|error| error.message.contains("struct values cannot be compared")));
+        .expect("struct and array equality should type-check");
     }
 
     #[test]
@@ -1474,7 +1502,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_nested_and_struct_arrays_and_array_equality() {
+    fn rejects_nested_and_struct_arrays() {
         let errors = check_source(
             "fn main() -> int {
                 let nested: [[int; 2]; 2] = [[1, 2], [3, 4]];
@@ -1499,17 +1527,6 @@ mod tests {
             .any(|error| error.message.contains("array elements must be int")));
 
         let errors = check_source(
-            "fn main() -> bool {
-                let a = [1, 2];
-                return a == a;
-            }",
-        )
-        .unwrap_err();
-        assert!(errors
-            .iter()
-            .any(|error| error.message.contains("array values cannot be compared")));
-
-        let errors = check_source(
             "fn main() -> int {
                 let a = [1, 2];
                 print(a);
@@ -1520,5 +1537,18 @@ mod tests {
         assert!(errors
             .iter()
             .any(|error| error.message.contains("cannot print an array value")));
+    }
+
+    #[test]
+    fn rejects_literal_zero_divisors() {
+        let divide = check_source("fn main() -> int { return 10 / 0; }").unwrap_err();
+        assert!(divide
+            .iter()
+            .any(|error| error.message.contains("division or remainder by zero")));
+
+        let remainder = check_source("fn main() -> int { return 10 % -0; }").unwrap_err();
+        assert!(remainder
+            .iter()
+            .any(|error| error.message.contains("division or remainder by zero")));
     }
 }

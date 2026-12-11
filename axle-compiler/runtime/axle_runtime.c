@@ -9,6 +9,21 @@ typedef struct {
     uint64_t length;
 } axle_string;
 
+void axle_check_bounds(int64_t index, uint64_t length) {
+    if (index < 0 || (uint64_t)index >= length) {
+        fprintf(stderr, "axle: index out of bounds: %" PRId64 " (length %" PRIu64 ")\n",
+                index, length);
+        exit(1);
+    }
+}
+
+void axle_check_divisor(int64_t divisor) {
+    if (divisor == 0) {
+        fputs("axle: division or remainder by zero\n", stderr);
+        exit(1);
+    }
+}
+
 static axle_string *axle_alloc_string(uint64_t length) {
     axle_string *value = malloc(sizeof(axle_string));
     unsigned char *data = malloc(length == 0 ? 1 : (size_t)length);

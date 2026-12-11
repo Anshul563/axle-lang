@@ -1,0 +1,4 @@
+fn main() -> int {
+    let values = [10, 20];
+    return values[2];
+}

@@ -1,10 +1,10 @@
-fn fail() -> int {
-    return 1 / 0;
+fn fail(divisor: int) -> int {
+    return 1 / divisor;
 }
 
 fn main() -> int {
-    let safe_or = true || (fail() == 1);
-    let safe_and = false && (fail() == 1);
+    let safe_or = true || (fail(0) == 1);
+    let safe_and = false && (fail(0) == 1);
     print(safe_or);
     print(safe_and);
     return 0;

@@ -175,6 +175,16 @@ fn build_file(path: &str, output: Option<&str>) -> ExitCode {
         Ok(loaded) => loaded,
         Err(status) => return status,
     };
+    let has_main = cfg.functions.iter().any(|function| {
+        let end = function.name.offset + function.name.length;
+        unit.code
+            .get(function.name.offset..end)
+            .is_some_and(|name| name == "main")
+    });
+    if !has_main {
+        eprintln!("axle: build failed: source must define `fn main() -> int`");
+        return ExitCode::FAILURE;
+    }
 
     let optimized = match axle_opt::optimize(&cfg, &unit.code) {
         Ok(optimized) => optimized.program,
@@ -232,6 +242,16 @@ fn link_native_binary(qbe_il: &str, output_path: &Path) -> Result<(), String> {
     let runtime_path = directory.join("axle_runtime.c");
 
     let result = (|| {
+        if let Some(parent) = output_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).map_err(|error| {
+                    format!(
+                        "could not create output directory '{}': {error}",
+                        parent.display()
+                    )
+                })?;
+            }
+        }
         fs::write(&il_path, qbe_il)
             .map_err(|error| format!("could not write temporary QBE IL: {error}"))?;
         fs::write(&runtime_path, AXLE_RUNTIME_C)

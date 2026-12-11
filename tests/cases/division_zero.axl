@@ -1,0 +1,7 @@
+fn divide(divisor: int) -> int {
+    return 10 / divisor;
+}
+
+fn main() -> int {
+    return divide(0);
+}

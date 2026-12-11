@@ -1,0 +1,29 @@
+struct Point {
+    x: int,
+    y: bool,
+    label: string,
+}
+
+fn main() -> int {
+    let a = Point { x: 1, y: true, label: "same" };
+    let b = Point { x: 1, y: true, label: "same" };
+    let c = Point { x: 1, y: false, label: "same" };
+    print(a == b);
+    print(a != b);
+    print(a == c);
+
+    let left = [1, 2, 3];
+    let right = [1, 2, 3];
+    let other = [1, 2, 4];
+    print(left == right);
+    print(left != other);
+
+    let flags = [true, false];
+    let same_flags = [true, false];
+    print(flags == same_flags);
+
+    let names = ["Axle", "Lang"];
+    let same_names = ["Axle", "Lang"];
+    print(names == same_names);
+    return 0;
+}

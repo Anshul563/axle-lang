@@ -1281,7 +1281,8 @@ mod tests {
 
     #[test]
     fn does_not_fold_division_by_zero_or_string_equality() {
-        let (program, _) = optimize_source("fn main() -> int { return 1 / 0; }");
+        let (program, _) =
+            optimize_source("fn divide(divisor: int) -> int { return 1 / divisor; }");
         assert_eq!(
             instruction_count(&program, |kind| matches!(
                 kind,
@@ -1646,5 +1647,21 @@ mod tests {
             0
         );
         assert!(stats.removed_dead_values >= 1);
+    }
+
+    #[test]
+    fn fuzzes_integer_arithmetic_folding_without_external_dependencies() {
+        for seed in -64_i64..=64_i64 {
+            let source = format!(
+                "fn main() -> int {{ let a = {seed}; let b = a + 97; let c = b * 31; return c - 1; }}"
+            );
+            let (program, _) = optimize_source(&source);
+            assert!(
+                instruction_count(&program, |kind| matches!(
+                    kind,
+                    InstructionKind::Binary { .. }
+                )) == 0
+            );
+        }
     }
 }

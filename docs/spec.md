@@ -14,14 +14,14 @@ functions, control flow, comments, and printing.
   Two strings are concatenated with `+`. Concatenation allocates a new string;
   this memory is not reclaimed until arenas are added. `len(text)` returns the
   length of a string in bytes, and `text[index]` reads a single UTF-8 byte as an
-  `int`. Indexing is not bounds-checked, and strings are immutable.
+  `int`. Indexing is bounds-checked at runtime, and strings are immutable.
 - A struct is a named record declared with `struct Name { ... }`. Its fields
   have type `int`, `bool`, or `string` in this version. Struct values are copied
   on assignment and can be read and written field by field.
 - An array has a fixed length and a spelled type: `[int; 3]` is an array of
   three `int` values. Elements may be `int`, `bool`, or `string`; arrays of
   arrays and arrays of structs are not supported in this version. Array values
-  are copied on assignment, and indexing does not check bounds.
+  are copied on assignment, and indexing is bounds-checked at runtime.
 
 ## Bindings and statements
 
@@ -55,7 +55,9 @@ nested blocks may shadow outer locals, but a block cannot declare the same
 local name twice.
 
 - `+` adds `int` values or concatenates two `string` values. `-`, `*`, `/`, and
-  `%` operate on `int` values.
+  `%` operate on `int` values. Integer arithmetic uses 64-bit two's-complement
+  wrapping: overflow does not trap and does not change the integer type.
+  Division and remainder reject a zero divisor at compile time or runtime.
 - `<`, `<=`, `>`, and `>=` compare `int` values.
 - `==` and `!=` compare two values of the same type. String equality compares
   their UTF-8 byte sequences.
@@ -71,8 +73,10 @@ local name twice.
 - `len(value)` accepts a string or a fixed-size array and returns its length in
   bytes or elements as an `int`. A user-defined function named `len` takes
   precedence over the builtin.
-- Struct and array values cannot be printed or compared with `==`/`!=` in this
-  version.
+- Struct and array values support deep `==` and `!=` comparisons when their types
+  match. Struct fields and array elements are compared recursively within the
+  supported field and element types. Struct and array values cannot be printed
+  in this version.
 - Structs and arrays are passed to functions by value: the callee receives its
   own copy, and mutations do not affect the caller. Returning a struct or array
   produces a fresh copy. These copies currently use the runtime allocator and
