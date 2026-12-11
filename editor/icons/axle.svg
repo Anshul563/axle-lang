@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <title>Axle</title>
+  <rect width="128" height="128" rx="28" fill="#0E1116"/>
+  <g transform="translate(14,14)" fill="#C6F432">
+    <path d="M46 8 A36 36 0 0 0 46 80 Z"/>
+    <path d="M54 20 A36 36 0 0 1 54 92 Z"/>
+  </g>
+</svg>

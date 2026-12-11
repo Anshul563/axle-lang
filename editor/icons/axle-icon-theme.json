@@ -1,0 +1,10 @@
+{
+  "iconDefinitions": {
+    "_axle": {
+      "iconPath": "./axle.svg"
+    }
+  },
+  "fileExtensions": {
+    "axl": "_axle"
+  }
+}

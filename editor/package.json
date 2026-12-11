@@ -13,12 +13,21 @@
       "id": "axle",
       "aliases": ["Axle", "axle"],
       "extensions": [".axl"],
-      "configuration": "./language-configuration.json"
+      "configuration": "./language-configuration.json",
+      "icon": {
+        "light": "./icons/axle.svg",
+        "dark": "./icons/axle.svg"
+      }
     }],
     "grammars": [{
       "language": "axle",
       "scopeName": "source.axle",
       "path": "./syntaxes/axle.tmLanguage.json"
+    }],
+    "iconThemes": [{
+      "id": "axle-icons",
+      "label": "Axle",
+      "path": "./icons/axle-icon-theme.json"
     }]
   }
 }
