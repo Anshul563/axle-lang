@@ -6,4 +6,4 @@ Development Host.
 
 Axle files use the Axle logo in the Explorer and language icon locations. The
 `Axle` file icon theme can be selected in VS Code with **Preferences: File Icon
-Theme**.
+Theme**. The same logo is used as the Marketplace extension icon.

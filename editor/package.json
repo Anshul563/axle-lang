@@ -1,9 +1,10 @@
 {
   "name": "axle-language",
-  "displayName": "Axle",
+  "displayName": "Axle Language",
   "description": "Syntax highlighting for the Axle programming language",
-  "version": "0.1.0",
-  "publisher": "axle",
+  "version": "0.1.1",
+  "publisher": "anshulll84",
+  "icon": "icons/axle.png",
   "engines": {
     "vscode": "^1.85.0"
   },
