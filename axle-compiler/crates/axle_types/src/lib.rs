@@ -205,32 +205,6 @@ impl<'a> Checker<'a> {
             let return_type = self
                 .resolve_type_ref(&function.return_type)
                 .unwrap_or(Type::Int);
-            for (parameter, ty) in function.parameters.iter().zip(parameters.iter().copied()) {
-                if matches!(ty, Type::Struct(_)) {
-                    self.error(
-                        parameter.ty.span,
-                        "struct parameters are not supported yet".to_owned(),
-                    );
-                }
-                if matches!(ty, Type::Array(_)) {
-                    self.error(
-                        parameter.ty.span,
-                        "array parameters are not supported yet".to_owned(),
-                    );
-                }
-            }
-            if matches!(return_type, Type::Struct(_)) {
-                self.error(
-                    function.return_type.span,
-                    "struct return types are not supported yet".to_owned(),
-                );
-            }
-            if matches!(return_type, Type::Array(_)) {
-                self.error(
-                    function.return_type.span,
-                    "array return types are not supported yet".to_owned(),
-                );
-            }
             let signature = FunctionSignature {
                 id: FunctionId(index),
                 parameters,
@@ -1235,7 +1209,6 @@ mod tests {
     fn rejects_unsupported_struct_operations() {
         let errors = check_source(
             "struct Point { x: int }
-             fn take(value: Point) -> int { return value.x; }
              fn main() -> int {
                  let p = Point { x: 1 };
                  print(p);
@@ -1243,22 +1216,9 @@ mod tests {
              }",
         )
         .unwrap_err();
-        assert!(errors.iter().any(|error| error
-            .message
-            .contains("struct parameters are not supported")));
         assert!(errors
             .iter()
             .any(|error| error.message.contains("cannot print a struct value")));
-
-        let errors = check_source(
-            "struct Point { x: int }
-             fn make() -> Point { return Point { x: 1 }; }
-             fn main() -> int { return 0; }",
-        )
-        .unwrap_err();
-        assert!(errors.iter().any(|error| error
-            .message
-            .contains("struct return types are not supported")));
 
         let errors = check_source(
             "struct Point { x: int }
@@ -1271,6 +1231,27 @@ mod tests {
         assert!(errors
             .iter()
             .any(|error| error.message.contains("struct values cannot be compared")));
+    }
+
+    #[test]
+    fn accepts_struct_and_array_parameters_and_returns() {
+        check_source(
+            "struct Point { x: int, y: int }
+             fn shift(point: Point, amount: int) -> Point {
+                 point.x = point.x + amount;
+                 return point;
+             }
+             fn sum(values: [int; 3]) -> int {
+                 return values[0] + values[1] + values[2];
+             }
+             fn make() -> [int; 2] { return [1, 2]; }
+             fn main() -> int {
+                 let point = Point { x: 1, y: 2 };
+                 let moved = shift(point, 10);
+                 return sum([moved.x, moved.y, 0]);
+             }",
+        )
+        .expect("struct and array values should cross function boundaries");
     }
 
     #[test]
@@ -1377,25 +1358,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_array_values_that_escape_their_local_scope() {
-        let errors = check_source(
-            "fn take(values: [int; 2]) -> int { return values[0]; }
-             fn main() -> int { return 0; }",
-        )
-        .unwrap_err();
-        assert!(errors
-            .iter()
-            .any(|error| error.message.contains("array parameters are not supported")));
-
-        let errors = check_source(
-            "fn make() -> [int; 2] { return [1, 2]; }
-             fn main() -> int { return 0; }",
-        )
-        .unwrap_err();
-        assert!(errors.iter().any(|error| error
-            .message
-            .contains("array return types are not supported")));
-
+    fn rejects_struct_fields_that_hold_arrays() {
         let errors = check_source(
             "struct Holder { values: [int; 2] }
              fn main() -> int { return 0; }",

@@ -21,6 +21,15 @@ static axle_string *axle_alloc_string(uint64_t length) {
     return value;
 }
 
+void *axle_alloc(uint64_t size) {
+    void *pointer = malloc(size == 0 ? 1 : (size_t)size);
+    if (pointer == NULL) {
+        fputs("axle: out of memory\n", stderr);
+        abort();
+    }
+    return pointer;
+}
+
 void axle_print_int(int64_t value) {
     printf("%" PRId64 "\n", value);
 }

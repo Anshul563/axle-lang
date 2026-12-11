@@ -8,12 +8,11 @@ work.
 ## Phase 1 — Data model
 
 - **Structs** (done for flat records): named record types with field access,
-  literals, assignment, and copy semantics. Struct parameters/returns, nested
-  structs, printing, and equality are deferred until the calling convention and
-  runtime representation are designed.
+  literals, assignment, copy semantics, and value parameters and returns.
+  Nested structs, printing, equality, and arena-managed copies are deferred.
 - **Arrays**: fixed-size stack arrays (`[int; 3]`) with literals, indexing,
-  index assignment, and copy semantics are done. Growable arrays backed by the
-  runtime allocator are next.
+  index assignment, copy semantics, and value parameters and returns are done.
+  Growable arrays backed by the runtime allocator are next.
 - **Richer strings**: concatenation with `+` is done. Indexing, substring
   search, and a standard string builder remain.
 
@@ -51,12 +50,12 @@ pipeline stays sound:
 
 - Struct fields may be `int`, `bool`, or `string` (no nested structs yet).
 - Structs are values: assignment and `let` copy the fields.
-- Structs work as locals, field reads, and field writes.
-- Struct parameters, struct returns, struct printing, and struct equality are
-  rejected with explicit diagnostics until the calling convention and runtime
-  representation are designed in Phase 3.
+- Structs work as locals, field reads, field writes, parameters, and returns.
+  Parameters and returns copy the record.
+- Struct printing and struct equality are rejected with explicit diagnostics.
 - Arrays have a fixed length and elements of type `int`, `bool`, or `string`.
   Nested arrays, arrays of structs, and growable arrays are not supported yet.
-- Array values are copied on assignment. Indexes are not bounds-checked.
-- Array parameters, returns, printing, and equality are rejected like their
-  struct counterparts.
+- Array values are copied on assignment, parameter passing, and return. Indexes
+  are not bounds-checked.
+- Array printing and array equality are rejected like their struct
+  counterparts.

@@ -165,12 +165,6 @@ impl ModuleEmitter<'_> {
             if parameter.index != index {
                 return Err(self.error(parameter.span, "parameter indexes must be sequential"));
             }
-            if matches!(parameter.ty, Type::Struct(_)) {
-                return Err(self.error(parameter.span, "struct parameters are not supported"));
-            }
-            if matches!(parameter.ty, Type::Array(_)) {
-                return Err(self.error(parameter.span, "array parameters are not supported"));
-            }
             if !function
                 .locals
                 .iter()
@@ -179,17 +173,11 @@ impl ModuleEmitter<'_> {
                 return Err(self.error(parameter.span, "parameter has no matching local slot"));
             }
         }
-        if matches!(function.return_type, Type::Struct(_)) {
-            return Err(self.error(function.span, "struct return values are not supported"));
-        }
-        if matches!(function.return_type, Type::Array(_)) {
-            return Err(self.error(function.span, "array return values are not supported"));
-        }
         Ok(())
     }
 
     fn emit_entry_allocations(
-        &self,
+        &mut self,
         function: &CfgFunction,
         output: &mut String,
     ) -> Result<(), CodegenError> {
@@ -235,14 +223,36 @@ impl ModuleEmitter<'_> {
             if local.ty != parameter.ty {
                 return Err(self.error(parameter.span, "parameter and local slot types differ"));
             }
-            writeln!(
-                output,
-                "\t{} %p{}, %slot{}",
-                store_instruction(parameter.ty),
-                parameter.index,
-                parameter.local.0
-            )
-            .expect("writing to a String cannot fail");
+            match parameter.ty {
+                Type::Struct(id) => {
+                    let size = self.struct_layout(id, parameter.span)?.size;
+                    self.emit_bytes_copy(
+                        &format!("%p{}", parameter.index),
+                        format!("%slot{}", parameter.local.0),
+                        size,
+                        output,
+                    );
+                }
+                Type::Array(id) => {
+                    let size = self.array_layout(id, parameter.span)?.size;
+                    self.emit_bytes_copy(
+                        &format!("%p{}", parameter.index),
+                        format!("%slot{}", parameter.local.0),
+                        size,
+                        output,
+                    );
+                }
+                _ => {
+                    writeln!(
+                        output,
+                        "\t{} %p{}, %slot{}",
+                        store_instruction(parameter.ty),
+                        parameter.index,
+                        parameter.local.0
+                    )
+                    .expect("writing to a String cannot fail");
+                }
+            }
         }
         Ok(())
     }
@@ -741,7 +751,7 @@ impl ModuleEmitter<'_> {
     }
 
     fn emit_terminator(
-        &self,
+        &mut self,
         function: &CfgFunction,
         block: &BasicBlock,
         value_types: &HashMap<ValueId, Type>,
@@ -769,7 +779,20 @@ impl ModuleEmitter<'_> {
             }
             Terminator::Return(value) => {
                 self.require_value_type(value_types, *value, function.return_type, block.span)?;
-                writeln!(output, "\tret %v{}", value.0).expect("writing to a String cannot fail");
+                match function.return_type {
+                    Type::Struct(id) => {
+                        let size = self.struct_layout(id, block.span)?.size;
+                        self.emit_returned_copy(*value, size, output);
+                    }
+                    Type::Array(id) => {
+                        let size = self.array_layout(id, block.span)?.size;
+                        self.emit_returned_copy(*value, size, output);
+                    }
+                    _ => {
+                        writeln!(output, "\tret %v{}", value.0)
+                            .expect("writing to a String cannot fail");
+                    }
+                }
             }
             Terminator::Unreachable => {
                 output.push_str("\thlt\n");
@@ -884,13 +907,31 @@ impl ModuleEmitter<'_> {
         size: u64,
         output: &mut String,
     ) {
+        self.emit_bytes_copy(&format!("%v{}", source.0), destination, size, output);
+    }
+
+    fn emit_returned_copy(&mut self, source: ValueId, size: u64, output: &mut String) {
+        let result = self.fresh_scratch();
+        writeln!(output, "\t{result} =l call $axle_alloc(l {size})")
+            .expect("writing to a String cannot fail");
+        self.emit_bytes_copy(&format!("%v{}", source.0), result.clone(), size, output);
+        writeln!(output, "\tret {result}").expect("writing to a String cannot fail");
+    }
+
+    fn emit_bytes_copy(
+        &mut self,
+        source: &str,
+        destination: String,
+        size: u64,
+        output: &mut String,
+    ) {
         let mut offset = 0;
         while offset < size {
             let source_address = if offset == 0 {
-                format!("%v{}", source.0)
+                source.to_owned()
             } else {
                 let address = self.fresh_scratch();
-                writeln!(output, "\t{address} =l add %v{}, {offset}", source.0)
+                writeln!(output, "\t{address} =l add {source}, {offset}")
                     .expect("writing to a String cannot fail");
                 address
             };

@@ -11,10 +11,11 @@ Axle is an early prototype. The lexer, parser, type checker, structured IR,
 control-flow graph lowering, and a CFG optimizer are present. The language
 supports `int`, `bool`, `string`, string concatenation, functions, control flow,
 flat structs with field access and assignment, and fixed-size stack arrays with
-indexing. The optimizer folds constants, propagates constant locals, removes
-unreachable blocks and dead stores, and eliminates unused values. The CLI can
-emit QBE IL, build native executables for 64-bit Linux (amd64 SysV), and run the
-language test suite. The language definition lives in
+indexing. Structs and arrays can cross function boundaries by value. The
+optimizer folds constants, propagates constant locals, removes unreachable
+blocks and dead stores, and eliminates unused values. The CLI can emit QBE IL,
+build native executables for 64-bit Linux (amd64 SysV), and run the language
+test suite. The language definition lives in
 [`docs/spec.md`](docs/spec.md) and the long-term plan in
 [`docs/roadmap.md`](docs/roadmap.md).
 

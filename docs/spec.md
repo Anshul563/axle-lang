@@ -58,8 +58,12 @@ local name twice.
 - An array literal must contain at least one value; all values must have the
   same element type. The declared length must match the literal length. Indexes
   must be `int` values.
-- Struct and array values cannot be printed, compared with `==`/`!=`, passed as
-  function arguments, or returned from functions in this version.
+- Struct and array values cannot be printed or compared with `==`/`!=` in this
+  version.
+- Structs and arrays are passed to functions by value: the callee receives its
+  own copy, and mutations do not affect the caller. Returning a struct or array
+  produces a fresh copy. These copies currently use the runtime allocator and
+  are reclaimed when arenas are added.
 - Every function must return a value on every path. An `if` is guaranteed to
   return only when it has an `else` and both branches return. A `while` loop
   does not guarantee a return.
@@ -273,6 +277,6 @@ fn main() -> int {
 
 ## Future features
 
-Modules, nested structs, struct and array function arguments and returns,
-growable arrays, per-request memory arenas, async, and HTTP routing are planned
-for future versions and are not designed by this specification.
+Modules, nested structs, growable arrays, per-request memory arenas, async, and
+HTTP routing are planned for future versions and are not designed by this
+specification.
