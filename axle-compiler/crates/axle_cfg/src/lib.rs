@@ -107,7 +107,11 @@ pub enum InstructionKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Constant {
+    /// An integer literal that still refers to its source text. Codegen parses
+    /// the text so it can report out-of-range literals and handle `i64::MIN`.
     IntegerLiteral(Span),
+    /// An integer produced by constant folding. It has no source text.
+    Integer(i64),
     StringLiteral(Span),
     Bool(bool),
 }

@@ -1,0 +1,10 @@
+[package]
+name = "axle_opt"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+axle_cfg = { path = "../axle_cfg" }
+axle_ir = { path = "../axle_ir" }
+axle_parser = { path = "../axle_parser" }
+axle_types = { path = "../axle_types" }

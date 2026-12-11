@@ -4,10 +4,10 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-axle_lexer = { path = "../axle_lexer" }
 axle_cfg = { path = "../axle_cfg" }
 axle_codegen = { path = "../axle_codegen" }
 axle_ir = { path = "../axle_ir" }
+axle_opt = { path = "../axle_opt" }
 axle_parser = { path = "../axle_parser" }
 axle_types = { path = "../axle_types" }
 

@@ -8,3 +8,6 @@ axle_cfg = { path = "../axle_cfg" }
 axle_ir = { path = "../axle_ir" }
 axle_parser = { path = "../axle_parser" }
 axle_types = { path = "../axle_types" }
+
+[dev-dependencies]
+axle_opt = { path = "../axle_opt" }

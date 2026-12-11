@@ -1,0 +1,5 @@
+fn main() -> int {
+    let smallest = -9223372036854775808;
+    print(smallest);
+    return 0;
+}

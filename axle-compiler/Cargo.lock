@@ -18,7 +18,7 @@ dependencies = [
  "axle_cfg",
  "axle_codegen",
  "axle_ir",
- "axle_lexer",
+ "axle_opt",
  "axle_parser",
  "axle_types",
 ]
@@ -29,6 +29,7 @@ version = "0.1.0"
 dependencies = [
  "axle_cfg",
  "axle_ir",
+ "axle_opt",
  "axle_parser",
  "axle_types",
 ]
@@ -44,6 +45,16 @@ dependencies = [
 [[package]]
 name = "axle_lexer"
 version = "0.1.0"
+
+[[package]]
+name = "axle_opt"
+version = "0.1.0"
+dependencies = [
+ "axle_cfg",
+ "axle_ir",
+ "axle_parser",
+ "axle_types",
+]
 
 [[package]]
 name = "axle_parser"

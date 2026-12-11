@@ -1,0 +1,7 @@
+fn main() -> int {
+    let greeting = "λ Axle";
+    print(greeting);
+    print(greeting == "λ Axle");
+    print(greeting == "λ AxlE");
+    return 0;
+}

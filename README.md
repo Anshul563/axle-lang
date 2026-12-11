@@ -7,9 +7,10 @@ can be freed together after a response is sent.
 
 ## Status
 
-Axle is an early prototype. The lexer, parser, type checker, structured IR, and
-control-flow graph lowering are present. The CLI can emit QBE IL and build
-native executables for 64-bit Linux (amd64 SysV).
+Axle is an early prototype. The lexer, parser, type checker, structured IR,
+control-flow graph lowering, and a first CFG optimizer (constant folding and
+unreachable-block removal) are present. The CLI can emit QBE IL, build native
+executables for 64-bit Linux (amd64 SysV), and run the language test suite.
 The language definition lives in [`docs/spec.md`](docs/spec.md).
 
 ## Repository layout
@@ -19,7 +20,7 @@ The language definition lives in [`docs/spec.md`](docs/spec.md).
 - `docs/` — Language specification and design notes.
 - `examples/` — Sample `.axl` programs.
 - `stdlib/` — Planned standard library.
-- `tests/` — Planned language-level tests.
+- `tests/` — Language-level `.axl` cases run by `axle test`.
 - `editor/` — Planned VS Code extension and syntax highlighting.
 
 ## Quick start
@@ -33,15 +34,26 @@ cargo run -p axle_cli --bin axle -- parse ../examples/hello.axl
 cargo run -p axle_cli --bin axle -- check ../examples/factorial.axl
 cargo run -p axle_cli --bin axle -- ir ../examples/hello.axl
 cargo run -p axle_cli --bin axle -- cfg ../examples/fizzbuzz.axl
+cargo run -p axle_cli --bin axle -- opt ../examples/fizzbuzz.axl
 cargo run -p axle_cli --bin axle -- qbe ../examples/hello.axl > /tmp/hello.ssa
 cargo run -p axle_cli --bin axle -- build ../examples/hello.axl -o /tmp/hello
 /tmp/hello
+cargo run -p axle_cli --bin axle -- test ../tests/cases
 ```
 
 The build command requires QBE and a C compiler. Set `AXLE_QBE` to a custom
-QBE executable path or `CC` to a custom C compiler; it defaults to `qbe` and
-`cc`. Without `-o`, the executable is written beside the source file using the
-source filename stem.
+QBE executable path or `CC`/`AXLE_CC` to a custom C compiler; it defaults to
+`qbe` and `cc`. Without `-o`, the executable is written beside the source file
+using the source filename stem.
+
+`axle test` walks `tests/cases`, runs every `.axl` file through the entire
+pipeline, and compares the native program's standard output and exit code with
+`<name>.stdout` and `<name>.exit`. If QBE is not installed it still runs every
+compiler stage and reports the case as `ok (static only)`. The optimizer
+(`axle opt`) folds integer and boolean constants and removes unreachable basic
+blocks before code generation.
+
+The underlying toolchain can also be invoked directly:
 
 ```sh
 qbe -t amd64_sysv -o /tmp/hello.s /tmp/hello.ssa

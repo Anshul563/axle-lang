@@ -1,0 +1,13 @@
+fn main() -> int {
+    let t = true;
+    let f = false;
+    print(t && !f);
+    print(f || false);
+    print(!t);
+    if (1 < 2 && 2 != 3) {
+        print("yes");
+    } else {
+        print("no");
+    }
+    return 0;
+}

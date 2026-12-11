@@ -17,7 +17,8 @@ export default function Home() {
         Read the language specification
       </Link>
       <p className="mt-12 text-sm text-slate-500">
-        Early prototype — the compiler is not yet ready to compile programs.
+        Early prototype — the compiler emits QBE IL, builds native binaries,
+        and runs a growing language test suite.
       </p>
     </main>
   );
