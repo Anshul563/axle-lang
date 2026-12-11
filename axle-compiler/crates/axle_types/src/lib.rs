@@ -22,6 +22,9 @@ pub struct ArrayId(pub usize);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct VectorId(pub usize);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TaskId(pub usize);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Type {
     Int,
@@ -30,6 +33,7 @@ pub enum Type {
     Struct(StructId),
     Array(ArrayId),
     Vector(VectorId),
+    Task(TaskId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -46,6 +50,9 @@ pub enum Builtin {
     Vector,
     Push,
     Pop,
+    Spawn,
+    Run,
+    Sleep,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +86,11 @@ pub struct VectorDefinition {
     pub element: Type,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskDefinition {
+    pub result: Type,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TypeInfo {
     pub expression_types: HashMap<Span, Type>,
@@ -90,6 +102,7 @@ pub struct TypeInfo {
     /// Array types in `ArrayId` order. Identical arrays share an ID.
     pub arrays: Vec<ArrayDefinition>,
     pub vectors: Vec<VectorDefinition>,
+    pub tasks: Vec<TaskDefinition>,
     /// Resolves each struct-field name occurrence to its struct and field index.
     pub field_resolutions: HashMap<Span, (StructId, usize)>,
 }
@@ -103,6 +116,7 @@ impl fmt::Display for Type {
             Self::Struct(_) => "struct",
             Self::Array(_) => "array",
             Self::Vector(_) => "vector",
+            Self::Task(_) => "task",
         };
         formatter.write_str(name)
     }
@@ -129,6 +143,7 @@ struct FunctionSignature {
     id: FunctionId,
     parameters: Vec<Type>,
     return_type: Type,
+    is_async: bool,
 }
 
 pub fn check(program: &Program, source: &str) -> Result<TypeInfo, Vec<TypeError>> {
@@ -164,6 +179,7 @@ struct Checker<'a> {
     struct_visibility: HashMap<StructId, (String, bool)>,
     scopes: Vec<HashMap<String, LocalSymbol>>,
     return_type: Option<Type>,
+    is_async: bool,
     next_local_id: usize,
     type_info: TypeInfo,
     errors: Vec<TypeError>,
@@ -186,6 +202,7 @@ impl<'a> Checker<'a> {
             struct_visibility: HashMap::new(),
             scopes: Vec::new(),
             return_type: None,
+            is_async: false,
             next_local_id: 0,
             type_info: TypeInfo::default(),
             errors: Vec::new(),
@@ -289,6 +306,7 @@ impl<'a> Checker<'a> {
                 id: FunctionId(index),
                 parameters,
                 return_type,
+                is_async: function.is_async,
             };
             let id = FunctionId(index);
             self.function_visibility
@@ -335,6 +353,9 @@ impl<'a> Checker<'a> {
             TypeKind::Vector { element } => self
                 .resolve_type_ref(element)
                 .map(|element| self.vector_type(element)),
+            TypeKind::Task { result } => self
+                .resolve_type_ref(result)
+                .map(|result| self.task_type(result)),
         };
         if let Some(ty) = ty {
             self.type_info.type_refs.insert(type_ref.span, ty);
@@ -372,6 +393,20 @@ impl<'a> Checker<'a> {
         Type::Vector(id)
     }
 
+    fn task_type(&mut self, result: Type) -> Type {
+        if let Some(index) = self
+            .type_info
+            .tasks
+            .iter()
+            .position(|task| task.result == result)
+        {
+            return Type::Task(TaskId(index));
+        }
+        let id = TaskId(self.type_info.tasks.len());
+        self.type_info.tasks.push(TaskDefinition { result });
+        Type::Task(id)
+    }
+
     fn check_function(&mut self, function: &Function) {
         self.return_type = Some(
             self.type_info
@@ -380,6 +415,7 @@ impl<'a> Checker<'a> {
                 .copied()
                 .unwrap_or(Type::Int),
         );
+        self.is_async = function.is_async;
         self.next_local_id = 0;
         self.scopes.clear();
         self.scopes.push(HashMap::new());
@@ -672,9 +708,31 @@ impl<'a> Checker<'a> {
             ExprKind::Call { name, arguments } => self.check_call(*name, arguments),
             ExprKind::Unary { operator, operand } => {
                 let operand_type = self.check_expression(operand);
+                if *operator == UnaryOperator::Await {
+                    if !self.is_async {
+                        self.error(
+                            expression.span,
+                            "`await` is only allowed in async functions".to_owned(),
+                        );
+                    }
+                    match operand_type {
+                        Some(Type::Task(id)) => {
+                            self.type_info.tasks.get(id.0).map(|task| task.result)
+                        }
+                        Some(other) => {
+                            self.error(
+                                operand.span,
+                                format!("`await` expects a task, found {}", self.type_text(other)),
+                            );
+                            None
+                        }
+                        None => None,
+                    }
+                } else {
                 let (expected, result) = match operator {
                     UnaryOperator::Negate => (Type::Int, Type::Int),
                     UnaryOperator::Not => (Type::Bool, Type::Bool),
+                    UnaryOperator::Await => unreachable!(),
                 };
                 self.require_type(
                     operand_type,
@@ -683,9 +741,11 @@ impl<'a> Checker<'a> {
                     match operator {
                         UnaryOperator::Negate => "unary `-` operand",
                         UnaryOperator::Not => "`!` operand",
+                        UnaryOperator::Await => unreachable!(),
                     },
                 )
                 .map(|_| result)
+                }
             }
             ExprKind::Binary {
                 left,
@@ -905,6 +965,30 @@ impl<'a> Checker<'a> {
         if !external && function_name == "pop" && !self.functions.contains_key(&local_name) {
             return self.check_pop_builtin(name, arguments);
         }
+        if !external && function_name == "spawn" && !self.functions.contains_key(&local_name) {
+            return self.check_task_builtin(name, arguments, Builtin::Spawn);
+        }
+        if !external && function_name == "run" && !self.functions.contains_key(&local_name) {
+            return self.check_task_builtin(name, arguments, Builtin::Run);
+        }
+        if !external && function_name == "sleep" && !self.functions.contains_key(&local_name) {
+            if arguments.len() != 1 {
+                for argument in arguments {
+                    self.check_expression(argument);
+                }
+                self.error(name, "builtin `sleep` expects 1 argument".to_owned());
+                return None;
+            }
+            let actual = self.check_expression(&arguments[0]);
+            self.require_type(actual, Type::Int, arguments[0].span, "`sleep` duration");
+            if actual == Some(Type::Int) {
+                self.type_info
+                    .symbols
+                    .insert(name, SymbolId::Builtin(Builtin::Sleep));
+                return Some(self.task_type(Type::Int));
+            }
+            return None;
+        }
         let Some(signature) = self.functions.get(&qualified_name).cloned() else {
             for argument in arguments {
                 self.check_expression(argument);
@@ -938,7 +1022,49 @@ impl<'a> Checker<'a> {
             }
         }
 
-        Some(signature.return_type)
+        if signature.is_async {
+            Some(self.task_type(signature.return_type))
+        } else {
+            Some(signature.return_type)
+        }
+    }
+
+    fn check_task_builtin(
+        &mut self,
+        name: Span,
+        arguments: &[Expr],
+        builtin: Builtin,
+    ) -> Option<Type> {
+        if arguments.len() != 1 {
+            for argument in arguments {
+                self.check_expression(argument);
+            }
+            let builtin_name = match builtin {
+                Builtin::Spawn => "spawn",
+                Builtin::Run => "run",
+                _ => "task builtin",
+            };
+            self.error(
+                name,
+                format!("builtin `{builtin_name}` expects 1 argument"),
+            );
+            return None;
+        }
+
+        let argument_type = self.check_expression(&arguments[0]);
+        let Some(Type::Task(id)) = argument_type else {
+            self.error(arguments[0].span, "expected a task value".to_owned());
+            return None;
+        };
+        let result = self.type_info.tasks.get(id.0).map(|task| task.result)?;
+        self.type_info
+            .symbols
+            .insert(name, SymbolId::Builtin(builtin));
+        Some(match builtin {
+            Builtin::Spawn => Type::Task(id),
+            Builtin::Run => result,
+            _ => return None,
+        })
     }
 
     fn check_length_builtin(&mut self, name: Span, arguments: &[Expr]) -> Option<Type> {
@@ -1266,6 +1392,12 @@ impl<'a> Checker<'a> {
                 .get(id.0)
                 .map(|vector| format!("vec<{}>", self.type_text(vector.element)))
                 .unwrap_or_else(|| "vector".to_owned()),
+            Type::Task(id) => self
+                .type_info
+                .tasks
+                .get(id.0)
+                .map(|task| format!("task<{}>", self.type_text(task.result)))
+                .unwrap_or_else(|| "task".to_owned()),
             other => other.to_string(),
         }
     }
@@ -1350,6 +1482,11 @@ impl<'a> Checker<'a> {
                 .vectors
                 .get(id.0)
                 .is_some_and(|vector| self.type_is_public(vector.element)),
+            Type::Task(id) => self
+                .type_info
+                .tasks
+                .get(id.0)
+                .is_some_and(|task| self.type_is_public(task.result)),
             Type::Int | Type::Bool | Type::String => true,
         }
     }
@@ -1431,6 +1568,15 @@ mod tests {
     fn check_source(source: &str) -> Result<(), Vec<TypeError>> {
         let program = parse(source).expect("test source should parse");
         check(&program, source).map(|_| ())
+    }
+
+    #[test]
+    fn checks_async_calls_sleep_and_await() {
+        check_source(
+            "async fn work() -> int { let value = await sleep(1); return value; }
+             fn main() -> int { let task = work(); let value = run(task); return value; }",
+        )
+        .expect("async task source should type-check");
     }
 
     #[test]

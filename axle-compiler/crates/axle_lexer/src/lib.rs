@@ -1,6 +1,8 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenKind {
     Fn,
+    Async,
+    Await,
     Struct,
     Import,
     Mod,
@@ -152,6 +154,8 @@ impl<'a> Lexer<'a> {
 
         match &self.source[start..self.offset] {
             "fn" => TokenKind::Fn,
+            "async" => TokenKind::Async,
+            "await" => TokenKind::Await,
             "struct" => TokenKind::Struct,
             "import" => TokenKind::Import,
             "mod" => TokenKind::Mod,
@@ -265,12 +269,14 @@ mod tests {
     #[test]
     fn recognizes_every_keyword_and_identifier() {
         let source =
-            "fn struct import mod pub as let if else while return print int bool string true false name _x x9";
+            "fn async await struct import mod pub as let if else while return print int bool string true false name _x x9";
         let kinds: Vec<_> = lex(source).into_iter().map(|token| token.kind).collect();
         assert_eq!(
             kinds,
             [
                 TokenKind::Fn,
+                TokenKind::Async,
+                TokenKind::Await,
                 TokenKind::Struct,
                 TokenKind::Import,
                 TokenKind::Mod,

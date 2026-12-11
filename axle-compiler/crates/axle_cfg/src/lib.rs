@@ -1,9 +1,9 @@
 use axle_ir::{
     IrBinaryOperator, IrExpr, IrExprKind, IrFunction, IrProgram, IrStatement, IrStatementKind,
-    IrUnaryOperator,
+    IrUnaryOperator, TaskBuiltin,
 };
 use axle_parser::Span;
-use axle_types::{ArrayId, FunctionId, LocalId, StructId, Type, VectorId};
+use axle_types::{ArrayId, FunctionId, LocalId, StructId, TaskId, Type, VectorId};
 use std::collections::HashMap;
 use std::fmt;
 
@@ -18,8 +18,15 @@ pub struct CfgProgram {
     pub structs: Vec<CfgStruct>,
     pub arrays: Vec<CfgArray>,
     pub vectors: Vec<CfgVector>,
+    pub tasks: Vec<CfgTask>,
     pub functions: Vec<CfgFunction>,
     pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CfgTask {
+    pub id: TaskId,
+    pub result: Type,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +63,7 @@ pub struct CfgFunction {
     pub parameters: Vec<CfgParameter>,
     pub locals: Vec<CfgLocal>,
     pub return_type: Type,
+    pub is_async: bool,
     pub entry: BlockId,
     pub blocks: Vec<BasicBlock>,
     pub span: Span,
@@ -182,6 +190,17 @@ pub enum InstructionKind {
         vector: ValueId,
         ty: Type,
     },
+    TaskBuiltin {
+        result: ValueId,
+        builtin: TaskBuiltin,
+        argument: ValueId,
+        ty: Type,
+    },
+    Await {
+        result: ValueId,
+        task: ValueId,
+        ty: Type,
+    },
     StoreIndex {
         base: ValueId,
         index: ValueId,
@@ -251,6 +270,14 @@ pub fn lower(program: &IrProgram) -> Result<CfgProgram, CfgError> {
             }
         })
         .collect();
+    let tasks = program
+        .tasks
+        .iter()
+        .map(|task| CfgTask {
+            id: task.id,
+            result: task.result,
+        })
+        .collect();
 
     let arrays = program
         .arrays
@@ -289,6 +316,7 @@ pub fn lower(program: &IrProgram) -> Result<CfgProgram, CfgError> {
         structs,
         arrays,
         vectors,
+        tasks,
         functions,
         span: program.span,
     })
@@ -326,6 +354,7 @@ fn lower_function(function: &IrFunction, function_count: usize) -> Result<CfgFun
         parameters,
         locals,
         return_type: function.return_type,
+        is_async: function.is_async,
         entry: BlockId(0),
         blocks,
         span: function.span,
@@ -667,6 +696,39 @@ impl FunctionBuilder {
                     },
                     expression.span,
                 )?;
+                Ok(result)
+            }
+            IrExprKind::TaskBuiltin { builtin, argument } => {
+                let argument = self.lower_expression(argument)?;
+                let result = self.fresh_value();
+                self.emit(
+                    InstructionKind::TaskBuiltin {
+                        result,
+                        builtin: *builtin,
+                        argument,
+                        ty: expression.ty,
+                    },
+                    expression.span,
+                )?;
+                Ok(result)
+            }
+            IrExprKind::Await { task } => {
+                let task = self.lower_expression(task)?;
+                let await_block = self.create_block(expression.span);
+                self.terminate(Terminator::Goto(await_block), expression.span)?;
+                self.set_current(await_block)?;
+                let result = self.fresh_value();
+                self.emit(
+                    InstructionKind::Await {
+                        result,
+                        task,
+                        ty: expression.ty,
+                    },
+                    expression.span,
+                )?;
+                let continuation = self.create_block(expression.span);
+                self.terminate(Terminator::Goto(continuation), expression.span)?;
+                self.set_current(continuation)?;
                 Ok(result)
             }
             IrExprKind::VectorLiteral {
@@ -1094,6 +1156,7 @@ mod tests {
             },
             parameters: Vec::new(),
             return_type: Type::Int,
+            is_async: false,
             body: axle_ir::IrBlock {
                 statements: Vec::new(),
                 span: Span {

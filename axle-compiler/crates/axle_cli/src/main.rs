@@ -7,6 +7,10 @@ use std::process::{Command, ExitCode, Stdio};
 /// working directory.
 const AXLE_RUNTIME_C: &str = include_str!("../../../runtime/axle_runtime.c");
 const AXLE_RUNTIME_H: &str = include_str!("../../../runtime/axle_runtime.h");
+const AXLE_HTTP_C: &str = include_str!("../../../runtime/axle_http.c");
+const AXLE_HTTP_H: &str = include_str!("../../../runtime/axle_http.h");
+const AXLE_STDLIB_C: &str = include_str!("../../../runtime/axle_stdlib.c");
+const AXLE_STDLIB_H: &str = include_str!("../../../runtime/axle_stdlib.h");
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
@@ -260,6 +264,10 @@ fn link_native_modules(qbe_modules: &[String], output_path: &Path) -> Result<(),
     let directory = build_temp_directory()?;
     let runtime_path = directory.join("axle_runtime.c");
     let runtime_header_path = directory.join("axle_runtime.h");
+    let http_path = directory.join("axle_http.c");
+    let http_header_path = directory.join("axle_http.h");
+    let stdlib_path = directory.join("axle_stdlib.c");
+    let stdlib_header_path = directory.join("axle_stdlib.h");
 
     let result = (|| {
         if let Some(parent) = output_path.parent() {
@@ -276,6 +284,14 @@ fn link_native_modules(qbe_modules: &[String], output_path: &Path) -> Result<(),
             .map_err(|error| format!("could not write temporary runtime source: {error}"))?;
         fs::write(&runtime_header_path, AXLE_RUNTIME_H)
             .map_err(|error| format!("could not write temporary runtime header: {error}"))?;
+        fs::write(&http_path, AXLE_HTTP_C)
+            .map_err(|error| format!("could not write temporary HTTP runtime source: {error}"))?;
+        fs::write(&http_header_path, AXLE_HTTP_H)
+            .map_err(|error| format!("could not write temporary HTTP runtime header: {error}"))?;
+        fs::write(&stdlib_path, AXLE_STDLIB_C)
+            .map_err(|error| format!("could not write temporary standard library source: {error}"))?;
+        fs::write(&stdlib_header_path, AXLE_STDLIB_H)
+            .map_err(|error| format!("could not write temporary standard library header: {error}"))?;
 
         let mut compiler_arguments = Vec::new();
         let mut assembly_count = 0;
@@ -307,6 +323,8 @@ fn link_native_modules(qbe_modules: &[String], output_path: &Path) -> Result<(),
         }
         compiler_arguments.extend([
             runtime_path.display().to_string(),
+            http_path.display().to_string(),
+            stdlib_path.display().to_string(),
             "-o".to_owned(),
             output_path.display().to_string(),
         ]);
@@ -1047,12 +1065,24 @@ fn execute_case(
 ) -> Result<(), String> {
     let runtime = directory.join("axle_runtime.c");
     let runtime_header = directory.join("axle_runtime.h");
+    let http = directory.join("axle_http.c");
+    let http_header = directory.join("axle_http.h");
+    let stdlib = directory.join("axle_stdlib.c");
+    let stdlib_header = directory.join("axle_stdlib.h");
     let executable = directory.join("program");
 
     fs::write(&runtime, AXLE_RUNTIME_C)
         .map_err(|error| format!("could not write '{}': {error}", runtime.display()))?;
     fs::write(&runtime_header, AXLE_RUNTIME_H)
         .map_err(|error| format!("could not write '{}': {error}", runtime_header.display()))?;
+    fs::write(&http, AXLE_HTTP_C)
+        .map_err(|error| format!("could not write '{}': {error}", http.display()))?;
+    fs::write(&http_header, AXLE_HTTP_H)
+        .map_err(|error| format!("could not write '{}': {error}", http_header.display()))?;
+    fs::write(&stdlib, AXLE_STDLIB_C)
+        .map_err(|error| format!("could not write '{}': {error}", stdlib.display()))?;
+    fs::write(&stdlib_header, AXLE_STDLIB_H)
+        .map_err(|error| format!("could not write '{}': {error}", stdlib_header.display()))?;
 
     let mut compiler_arguments = Vec::new();
     for (index, module) in qbe_modules.iter().enumerate() {
@@ -1080,6 +1110,8 @@ fn execute_case(
     }
     compiler_arguments.extend([
         runtime.display().to_string(),
+        http.display().to_string(),
+        stdlib.display().to_string(),
         "-o".to_owned(),
         executable.display().to_string(),
     ]);

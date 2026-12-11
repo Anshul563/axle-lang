@@ -86,6 +86,7 @@ pub fn optimize(program: &CfgProgram, source: &str) -> Result<OptimizedProgram, 
             structs: program.structs.clone(),
             arrays: program.arrays.clone(),
             vectors: program.vectors.clone(),
+            tasks: program.tasks.clone(),
             functions,
             span: program.span,
         },
@@ -216,6 +217,8 @@ fn fold_instruction(
         | InstructionKind::VectorLiteral { .. }
         | InstructionKind::Push { .. }
         | InstructionKind::Pop { .. }
+        | InstructionKind::TaskBuiltin { .. }
+        | InstructionKind::Await { .. }
         | InstructionKind::StoreIndex { .. }
         | InstructionKind::Print { .. } => {}
     }
@@ -641,7 +644,9 @@ fn eliminate_dead_values(function: &mut CfgFunction, stats: &mut OptimizeStats) 
                     | InstructionKind::StoreIndex { .. }
                     | InstructionKind::Call { .. }
                     | InstructionKind::Push { .. }
-                    | InstructionKind::Print { .. } => None,
+                    | InstructionKind::Print { .. }
+                    | InstructionKind::TaskBuiltin { .. }
+                    | InstructionKind::Await { .. } => None,
                 };
                 result.is_none_or(|result| used.contains(&result))
             });
@@ -722,6 +727,10 @@ fn collect_used_values(function: &CfgFunction) -> HashSet<ValueId> {
                 }
                 InstructionKind::Pop { vector, .. } => {
                     used.insert(*vector);
+                }
+                InstructionKind::TaskBuiltin { argument, .. }
+                | InstructionKind::Await { task: argument, .. } => {
+                    used.insert(*argument);
                 }
                 InstructionKind::StoreIndex { base, index, value } => {
                     used.insert(*base);
@@ -996,6 +1005,10 @@ fn apply_renames(
                 }
                 InstructionKind::Pop { vector, .. } => {
                     *vector = resolve_value(*vector, renames)?;
+                }
+                InstructionKind::TaskBuiltin { argument, .. }
+                | InstructionKind::Await { task: argument, .. } => {
+                    *argument = resolve_value(*argument, renames)?;
                 }
                 InstructionKind::StoreIndex { base, index, value } => {
                     *base = resolve_value(*base, renames)?;

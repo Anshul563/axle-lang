@@ -2,7 +2,7 @@ use axle_cfg::{
     BasicBlock, BlockId, CfgFunction, CfgProgram, CfgStruct, CfgVector, Constant, Instruction,
     InstructionKind, Terminator, ValueId,
 };
-use axle_ir::{IrBinaryOperator, IrUnaryOperator};
+use axle_ir::{IrBinaryOperator, IrUnaryOperator, TaskBuiltin};
 use axle_parser::Span;
 use axle_types::{ArrayId, FunctionId, LocalId, StructId, Type, VectorId};
 use std::collections::{HashMap, HashSet};
@@ -30,6 +30,19 @@ struct AggregateEquality {
     left: ValueId,
     right: ValueId,
     ty: Type,
+}
+
+struct AsyncFrameLayout {
+    local_offsets: HashMap<LocalId, u64>,
+    value_offsets: HashMap<ValueId, u64>,
+    frame_size: u64,
+}
+
+#[derive(Clone, Copy)]
+struct AsyncEntry {
+    state: usize,
+    block: BlockId,
+    instruction: usize,
 }
 
 pub fn emit_qbe(program: &CfgProgram, source: &str) -> Result<String, CodegenError> {
@@ -213,6 +226,9 @@ impl ModuleEmitter<'_> {
     }
 
     fn emit_function(&mut self, function: &CfgFunction) -> Result<String, CodegenError> {
+        if function.is_async {
+            return self.emit_async_function(function);
+        }
         self.validate_function(function)?;
         let value_types = collect_value_types(function)?;
         let negated_min_literals = collect_negated_min_literals(function, self.source);
@@ -266,6 +282,442 @@ impl ModuleEmitter<'_> {
         Ok(output)
     }
 
+    fn emit_async_function(&mut self, function: &CfgFunction) -> Result<String, CodegenError> {
+        self.validate_function(function)?;
+        if !self
+            .program
+            .tasks
+            .iter()
+            .any(|task| task.result == function.return_type)
+        {
+            return Err(self.error(function.span, "async function task type was not registered"));
+        }
+        if matches!(function.return_type, Type::Struct(_) | Type::Array(_) | Type::Vector(_)) {
+            return Err(self.error(
+                function.span,
+                "async aggregate return types are not supported yet",
+            ));
+        }
+
+        let value_types = collect_value_types(function)?;
+        let negated_min_literals = collect_negated_min_literals(function, self.source);
+        let locals: HashMap<LocalId, Type> = function
+            .locals
+            .iter()
+            .map(|local| (local.id, local.ty))
+            .collect();
+        let layout = self.async_frame_layout(function, &value_types)?;
+
+        let mut entries = vec![AsyncEntry {
+            state: 0,
+            block: function.entry,
+            instruction: 0,
+        }];
+        let mut await_states = HashMap::new();
+        for block in &function.blocks {
+            for instruction in &block.instructions {
+                if let InstructionKind::Await { result, .. } = instruction.kind {
+                    let state = entries.len();
+                    entries.push(AsyncEntry {
+                        state,
+                        block: block.id,
+                        instruction: 0,
+                    });
+                    await_states.insert(result, state);
+                }
+            }
+        }
+
+        let mut output = String::new();
+        write!(output, "function l $axle_fn{}(", function.id.0)
+            .expect("writing to a String cannot fail");
+        for (index, parameter) in function.parameters.iter().enumerate() {
+            if index != 0 {
+                output.push_str(", ");
+            }
+            write!(output, "{} %p{}", qbe_type(parameter.ty), parameter.index)
+                .expect("writing to a String cannot fail");
+        }
+        output.push_str(") {\n@entry\n");
+        writeln!(
+            output,
+            "\t%task =l call $axle_task_create(l $axle_fn{}_poll, l {}, l 8)\n\
+\t%frame =l call $axle_task_frame(l %task)",
+            function.id.0, layout.frame_size
+        )
+        .expect("writing to a String cannot fail");
+
+        for parameter in &function.parameters {
+            let offset = layout.local_offsets[&parameter.local];
+            let destination = self.offset_address("%frame", offset, &mut output);
+            match parameter.ty {
+                Type::Struct(id) => {
+                    let size = self.struct_layout(id, parameter.span)?.size;
+                    self.emit_bytes_copy(&format!("%p{}", parameter.index), destination, size, &mut output);
+                }
+                Type::Array(id) => {
+                    let size = self.array_layout(id, parameter.span)?.size;
+                    self.emit_bytes_copy(&format!("%p{}", parameter.index), destination, size, &mut output);
+                }
+                _ => {
+                    writeln!(
+                        output,
+                        "\t{} %p{}, {destination}",
+                        store_instruction(parameter.ty),
+                        parameter.index
+                    )
+                    .expect("writing to a String cannot fail");
+                }
+            }
+        }
+        output.push_str("\tret %task\n}\n\n");
+
+        self.emit_async_dispatcher(function, &entries, &mut output);
+        for entry in &entries {
+            self.emit_async_state(
+                function,
+                *entry,
+                &layout,
+                &await_states,
+                &locals,
+                &value_types,
+                &negated_min_literals,
+                &mut output,
+            )?;
+        }
+        Ok(output)
+    }
+
+    fn async_frame_layout(
+        &mut self,
+        function: &CfgFunction,
+        value_types: &HashMap<ValueId, Type>,
+    ) -> Result<AsyncFrameLayout, CodegenError> {
+        let mut offset = 8_u64;
+        let mut local_offsets = HashMap::new();
+        for local in &function.locals {
+            offset = align_eight(offset);
+            local_offsets.insert(local.id, offset);
+            let size = match local.ty {
+                Type::Bool => 4,
+                Type::Int | Type::String | Type::Vector(_) | Type::Task(_) => 8,
+                Type::Struct(id) => self.struct_layout(id, local.name)?.size,
+                Type::Array(id) => self.array_layout(id, local.name)?.size,
+            };
+            offset = offset
+                .checked_add(size.max(1))
+                .ok_or_else(|| self.error(local.name, "async frame size overflow"))?;
+        }
+
+        let mut value_ids: Vec<_> = value_types.keys().copied().collect();
+        value_ids.sort_by_key(|value| value.0);
+        let mut value_offsets = HashMap::new();
+        for value in value_ids {
+            offset = align_eight(offset);
+            value_offsets.insert(value, offset);
+            offset = offset
+                .checked_add(8)
+                .ok_or_else(|| self.error(function.span, "async frame size overflow"))?;
+        }
+        Ok(AsyncFrameLayout {
+            local_offsets,
+            value_offsets,
+            frame_size: align_eight(offset),
+        })
+    }
+
+    fn emit_async_dispatcher(
+        &mut self,
+        function: &CfgFunction,
+        entries: &[AsyncEntry],
+        output: &mut String,
+    ) {
+        writeln!(
+            output,
+            "function w $axle_fn{}_poll(l %task) {{\n@entry\n\
+\t%frame =l call $axle_task_frame(l %task)\n\
+\t%state_addr =l add %frame, 0\n\
+\t%state =l loadl %state_addr",
+            function.id.0
+        )
+        .expect("writing to a String cannot fail");
+        for entry in entries {
+            let comparison = format!("%state_check_{}", entry.state);
+            let next_label = format!("@state_check_{}", entry.state + 1);
+            writeln!(
+                output,
+                "\t{comparison} =w ceql %state, {}\n\tjnz {comparison}, @state_call_{}, {next_label}\n\
+@state_call_{}\n\
+\t%state_result_{} =w call $axle_fn{}_state{}(l %task)\n\
+\tret %state_result_{}\n{next_label}",
+                entry.state,
+                entry.state,
+                entry.state,
+                entry.state,
+                function.id.0,
+                entry.state,
+                entry.state,
+            )
+            .expect("writing to a String cannot fail");
+        }
+        output.push_str("\tret -1\n}\n");
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_async_state(
+        &mut self,
+        function: &CfgFunction,
+        entry: AsyncEntry,
+        layout: &AsyncFrameLayout,
+        await_states: &HashMap<ValueId, usize>,
+        locals: &HashMap<LocalId, Type>,
+        value_types: &HashMap<ValueId, Type>,
+        negated_min_literals: &HashSet<ValueId>,
+        output: &mut String,
+    ) -> Result<(), CodegenError> {
+        if entry.instruction != 0 {
+            return Err(self.error(function.span, "async resume points must start at a block boundary"));
+        }
+        let reachable = reachable_blocks(function, entry.block);
+        let mut defined = HashSet::new();
+        for block_id in &reachable {
+            let block = &function.blocks[block_id.0];
+            for instruction in &block.instructions {
+                if let Some(result) = instruction_result(&instruction.kind) {
+                    defined.insert(result);
+                }
+            }
+        }
+
+        writeln!(
+            output,
+            "\nfunction w $axle_fn{}_state{}(l %task) {{\n@entry\n\
+\t%frame =l call $axle_task_frame(l %task)",
+            function.id.0, entry.state
+        )
+        .expect("writing to a String cannot fail");
+        let mut local_ids: Vec<_> = layout.local_offsets.keys().copied().collect();
+        local_ids.sort_by_key(|local| local.0);
+        for local in local_ids {
+            writeln!(
+                output,
+                "\t%slot{} =l add %frame, {}",
+                local.0, layout.local_offsets[&local]
+            )
+            .expect("writing to a String cannot fail");
+        }
+
+        let mut value_ids: Vec<_> = value_types.keys().copied().collect();
+        value_ids.sort_by_key(|value| value.0);
+        for value in &value_ids {
+            if defined.contains(value) {
+                continue;
+            }
+            let ty = value_types[value];
+            let address = self.offset_address("%frame", layout.value_offsets[value], output);
+            writeln!(
+                output,
+                "\t%v{} ={} {} {address}",
+                value.0,
+                qbe_type(ty),
+                load_instruction(ty)
+            )
+            .expect("writing to a String cannot fail");
+        }
+
+        for block_id in &reachable {
+            let block = &function.blocks[block_id.0];
+            for instruction in &block.instructions {
+                match &instruction.kind {
+                    InstructionKind::StructLiteral {
+                        result, struct_id, ..
+                    } => {
+                        let size = self.struct_layout(*struct_id, instruction.span)?.size;
+                        writeln!(
+                            output,
+                            "\t%struct{} =l call $axle_alloc(l {size})",
+                            result.0
+                        )
+                        .expect("writing to a String cannot fail");
+                    }
+                    InstructionKind::ArrayLiteral {
+                        result, array_id, ..
+                    } => {
+                        let size = self.array_layout(*array_id, instruction.span)?.size;
+                        writeln!(
+                            output,
+                            "\t%array{} =l call $axle_alloc(l {size})",
+                            result.0
+                        )
+                        .expect("writing to a String cannot fail");
+                    }
+                    _ => {}
+                }
+            }
+        }
+        writeln!(output, "\tjmp @b{}", entry.block.0)
+            .expect("writing to a String cannot fail");
+
+        for block_id in &reachable {
+            let block = &function.blocks[block_id.0];
+            writeln!(output, "@b{}", block.id.0).expect("writing to a String cannot fail");
+            for instruction in &block.instructions {
+                if let InstructionKind::Await {
+                    result,
+                    task,
+                    ty,
+                } = &instruction.kind
+                {
+                    self.emit_await_instruction(
+                        instruction.span,
+                        *result,
+                        *task,
+                        *ty,
+                        await_states,
+                        output,
+                    )?;
+                } else if let InstructionKind::Phi {
+                    result,
+                    ty,
+                    incoming,
+                } = &instruction.kind
+                {
+                    let inputs: Vec<_> = incoming
+                        .iter()
+                        .filter(|(predecessor, _)| reachable.contains(predecessor))
+                        .collect();
+                    match inputs.as_slice() {
+                        [(_, value)] => {
+                            writeln!(
+                                output,
+                                "\t%v{} ={} copy %v{}",
+                                result.0,
+                                qbe_type(*ty),
+                                value.0
+                            )
+                            .expect("writing to a String cannot fail");
+                        }
+                        [] => {
+                            return Err(self.error(
+                                instruction.span,
+                                "async state contains a phi without reachable inputs",
+                            ));
+                        }
+                        _ => {
+                            let mut filtered = instruction.clone();
+                            if let InstructionKind::Phi { incoming, .. } = &mut filtered.kind {
+                                *incoming = inputs
+                                    .iter()
+                                    .map(|(block, value)| (*block, *value))
+                                    .collect();
+                            }
+                            self.emit_instruction(
+                                function,
+                                &filtered,
+                                locals,
+                                value_types,
+                                negated_min_literals,
+                                output,
+                            )?;
+                        }
+                    }
+                } else {
+                    self.emit_instruction(
+                        function,
+                        instruction,
+                        locals,
+                        value_types,
+                        negated_min_literals,
+                        output,
+                    )?;
+                }
+
+                if let Some(result) = instruction_result(&instruction.kind) {
+                    let ty = value_types[&result];
+                    let address = self.offset_address(
+                        "%frame",
+                        layout.value_offsets[&result],
+                        output,
+                    );
+                    writeln!(
+                        output,
+                        "\t{} %v{}, {address}",
+                        store_instruction(ty),
+                        result.0
+                    )
+                    .expect("writing to a String cannot fail");
+                }
+            }
+
+            match &block.terminator {
+                Terminator::Return(value) => {
+                    let result_address = self.fresh_scratch();
+                    writeln!(
+                        output,
+                        "\t{result_address} =l call $axle_task_result_storage(l %task)\n\
+\t{} %v{}, {result_address}\n\tret 1",
+                        store_instruction(function.return_type),
+                        value.0
+                    )
+                    .expect("writing to a String cannot fail");
+                }
+                Terminator::Unreachable => output.push_str("\tret -1\n"),
+                _ => self.emit_terminator(function, block, value_types, output)?,
+            }
+        }
+        output.push_str("}\n");
+        Ok(())
+    }
+
+    fn emit_await_instruction(
+        &mut self,
+        span: Span,
+        result: ValueId,
+        task: ValueId,
+        ty: Type,
+        await_states: &HashMap<ValueId, usize>,
+        output: &mut String,
+    ) -> Result<(), CodegenError> {
+        let state = await_states
+            .get(&result)
+            .copied()
+            .ok_or_else(|| self.error(span, "await state was not registered"))?;
+        let status = self.fresh_scratch();
+        let failed = self.fresh_scratch();
+        let ready = self.fresh_scratch();
+        let result_pointer = self.fresh_scratch();
+        let state_address = self.fresh_scratch();
+        writeln!(
+            output,
+            "\tcall $axle_task_spawn(l %v{task})\n\
+\t{status} =w call $axle_task_status(l %v{task})\n\
+\t{failed} =w ceqw {status}, -1\n\
+\tjnz {failed}, @await_failed_{state}, @await_check_{state}\n\
+@await_failed_{state}\n\tret -1\n\
+@await_check_{state}\n\
+\t{ready} =w ceqw {status}, 1\n\
+\tjnz {ready}, @await_ready_{state}, @await_pending_{state}\n\
+@await_pending_{state}\n\
+\t{state_address} =l add %frame, 0\n\
+\tstorel {state}, {state_address}\n\
+\tret 0\n\
+@await_ready_{state}\n\
+\t{result_pointer} =l call $axle_task_result(l %v{task})\n\
+\t%v{result} ={} {} {result_pointer}",
+            qbe_type(ty),
+            load_instruction(ty),
+            status = status,
+            failed = failed,
+            ready = ready,
+            result_pointer = result_pointer,
+            state_address = state_address,
+            task = task.0,
+            result = result.0,
+        )
+        .expect("writing to a String cannot fail");
+        Ok(())
+    }
+
     fn validate_function(&self, function: &CfgFunction) -> Result<(), CodegenError> {
         if function.blocks.is_empty() || function.entry != BlockId(0) {
             return Err(self.error(function.span, "function must have entry block zero"));
@@ -312,7 +764,7 @@ impl ModuleEmitter<'_> {
         for local in &function.locals {
             let (instruction, size) = match local.ty {
                 Type::Bool => ("alloc4", 4),
-                Type::Int | Type::String | Type::Vector(_) => ("alloc8", 8),
+                Type::Int | Type::String | Type::Vector(_) | Type::Task(_) => ("alloc8", 8),
                 Type::Struct(id) => {
                     let size = self.struct_layout(id, local.name)?.size;
                     writeln!(
@@ -518,7 +970,19 @@ impl ModuleEmitter<'_> {
                         "call argument count does not match function",
                     ));
                 }
-                if callee.return_type != *ty {
+                let expected_type = if callee.is_async {
+                    self.program
+                        .tasks
+                        .iter()
+                        .position(|task| task.result == callee.return_type)
+                        .map(|index| Type::Task(axle_types::TaskId(index)))
+                        .ok_or_else(|| {
+                            self.error(instruction.span, "async task result type is not registered")
+                        })?
+                } else {
+                    callee.return_type
+                };
+                if expected_type != *ty {
                     return Err(
                         self.error(instruction.span, "call result type does not match function")
                     );
@@ -884,7 +1348,8 @@ impl ModuleEmitter<'_> {
                         | Type::String
                         | Type::Struct(_)
                         | Type::Array(_)
-                        | Type::Vector(_) => writeln!(output, "\tstorel %v{}, {slot}", value.0),
+                        | Type::Vector(_)
+                        | Type::Task(_) => writeln!(output, "\tstorel %v{}, {slot}", value.0),
                     }
                     .expect("writing to a String cannot fail");
                     writeln!(output, "\tcall $axle_vec_push(l %v{}, l {slot})", result.0)
@@ -917,7 +1382,8 @@ impl ModuleEmitter<'_> {
                     | Type::String
                     | Type::Struct(_)
                     | Type::Array(_)
-                    | Type::Vector(_) => writeln!(output, "\tstorel %v{}, {slot}", value.0),
+                    | Type::Vector(_)
+                    | Type::Task(_) => writeln!(output, "\tstorel %v{}, {slot}", value.0),
                 }
                 .expect("writing to a String cannot fail");
                 writeln!(output, "\tcall $axle_vec_push(l %v{}, l {slot})", vector.0)
@@ -937,6 +1403,50 @@ impl ModuleEmitter<'_> {
                     load_instruction(*ty)
                 )
                 .expect("writing to a String cannot fail");
+            }
+            InstructionKind::TaskBuiltin {
+                result,
+                builtin,
+                argument,
+                ty,
+            } => match builtin {
+                TaskBuiltin::Spawn => {
+                    writeln!(output, "\tcall $axle_task_spawn(l %v{})", argument.0)
+                        .expect("writing to a String cannot fail");
+                    writeln!(output, "\t%v{} =l copy %v{}", result.0, argument.0)
+                        .expect("writing to a String cannot fail");
+                }
+                TaskBuiltin::Run => {
+                    let result_pointer = self.fresh_scratch();
+                    writeln!(
+                        output,
+                        "\t{result_pointer} =l call $axle_task_run_result(l %v{})",
+                        argument.0
+                    )
+                    .expect("writing to a String cannot fail");
+                    writeln!(
+                        output,
+                        "\t%v{} ={} {} {result_pointer}",
+                        result.0,
+                        qbe_type(*ty),
+                        load_instruction(*ty)
+                    )
+                    .expect("writing to a String cannot fail");
+                }
+                TaskBuiltin::Sleep => {
+                    writeln!(
+                        output,
+                        "\t%v{} =l call $axle_sleep_task(l %v{})",
+                        result.0, argument.0
+                    )
+                    .expect("writing to a String cannot fail");
+                }
+            },
+            InstructionKind::Await { .. } => {
+                return Err(self.error(
+                    instruction.span,
+                    "`await` codegen requires async state-machine lowering",
+                ));
             }
             InstructionKind::StoreIndex { base, index, value } => {
                 let base_type = *value_types.get(base).ok_or_else(|| {
@@ -1025,6 +1535,9 @@ impl ModuleEmitter<'_> {
                     }
                     Type::Vector(_) => {
                         return Err(self.error(instruction.span, "cannot print a vector value"));
+                    }
+                    Type::Task(_) => {
+                        return Err(self.error(instruction.span, "cannot print a task value"));
                     }
                 }
             }
@@ -1652,7 +2165,9 @@ fn collect_value_types(function: &CfgFunction) -> Result<HashMap<ValueId, Type>,
                 InstructionKind::Push { result, vector, .. } => {
                     value_types.get(vector).copied().map(|ty| (*result, ty))
                 }
-                InstructionKind::Pop { result, ty, .. } => Some((*result, *ty)),
+                InstructionKind::Pop { result, ty, .. }
+                | InstructionKind::TaskBuiltin { result, ty, .. }
+                | InstructionKind::Await { result, ty, .. } => Some((*result, *ty)),
                 InstructionKind::StoreLocal { .. }
                 | InstructionKind::StoreField { .. }
                 | InstructionKind::StoreIndex { .. }
@@ -1704,23 +2219,79 @@ fn collect_negated_min_literals(function: &CfgFunction, source: &str) -> HashSet
         .collect()
 }
 
+fn align_eight(offset: u64) -> u64 {
+    (offset + 7) & !7
+}
+
+fn reachable_blocks(function: &CfgFunction, entry: BlockId) -> Vec<BlockId> {
+    let mut reachable = vec![entry];
+    let mut index = 0;
+    while index < reachable.len() {
+        let block_id = reachable[index];
+        index += 1;
+        if let Some(block) = function.blocks.get(block_id.0) {
+            let successors: Vec<BlockId> = match &block.terminator {
+                Terminator::Goto(target) => vec![*target],
+                Terminator::Branch {
+                    then_block,
+                    else_block,
+                    ..
+                } => vec![*then_block, *else_block],
+                Terminator::Return(_) | Terminator::Unreachable => Vec::new(),
+            };
+            for successor in successors {
+                if !reachable.contains(&successor) {
+                    reachable.push(successor);
+                }
+            }
+        }
+    }
+    reachable
+}
+
+fn instruction_result(kind: &InstructionKind) -> Option<ValueId> {
+    match kind {
+        InstructionKind::Constant { result, .. }
+        | InstructionKind::LoadLocal { result, .. }
+        | InstructionKind::Call { result, .. }
+        | InstructionKind::Unary { result, .. }
+        | InstructionKind::Binary { result, .. }
+        | InstructionKind::Phi { result, .. }
+        | InstructionKind::StructLiteral { result, .. }
+        | InstructionKind::ArrayLiteral { result, .. }
+        | InstructionKind::LoadField { result, .. }
+        | InstructionKind::LoadIndex { result, .. }
+        | InstructionKind::Length { result, .. }
+        | InstructionKind::Substring { result, .. }
+        | InstructionKind::VectorLiteral { result, .. }
+        | InstructionKind::Push { result, .. }
+        | InstructionKind::Pop { result, .. }
+        | InstructionKind::TaskBuiltin { result, .. }
+        | InstructionKind::Await { result, .. } => Some(*result),
+        InstructionKind::StoreLocal { .. }
+        | InstructionKind::StoreField { .. }
+        | InstructionKind::StoreIndex { .. }
+        | InstructionKind::Print { .. } => None,
+    }
+}
+
 fn qbe_type(ty: Type) -> &'static str {
     match ty {
-        Type::Int | Type::String | Type::Struct(_) | Type::Array(_) | Type::Vector(_) => "l",
+        Type::Int | Type::String | Type::Struct(_) | Type::Array(_) | Type::Vector(_) | Type::Task(_) => "l",
         Type::Bool => "w",
     }
 }
 
 fn load_instruction(ty: Type) -> &'static str {
     match ty {
-        Type::Int | Type::String | Type::Struct(_) | Type::Array(_) | Type::Vector(_) => "loadl",
+        Type::Int | Type::String | Type::Struct(_) | Type::Array(_) | Type::Vector(_) | Type::Task(_) => "loadl",
         Type::Bool => "loadw",
     }
 }
 
 fn store_instruction(ty: Type) -> &'static str {
     match ty {
-        Type::Int | Type::String | Type::Struct(_) | Type::Array(_) | Type::Vector(_) => "storel",
+        Type::Int | Type::String | Type::Struct(_) | Type::Array(_) | Type::Vector(_) | Type::Task(_) => "storel",
         Type::Bool => "storew",
     }
 }
@@ -1739,6 +2310,19 @@ mod tests {
         let ir = lower_ir(&program, &type_info).expect("source should lower to typed IR");
         let cfg = lower_cfg(&ir).expect("typed IR should lower to CFG");
         emit_qbe(&cfg, source)
+    }
+
+    #[test]
+    fn emits_async_poll_and_state_functions() {
+        let output = emit_source(
+            "async fn work() -> int { let value = await sleep(1); return value; }\
+             fn main() -> int { let task = work(); let value = run(task); return value; }",
+        )
+        .expect("async source should emit QBE");
+        assert!(output.contains("$axle_fn0_poll"));
+        assert!(output.contains("$axle_fn0_state"));
+        assert!(output.contains("$axle_task_create"));
+        assert!(output.contains("$axle_task_result_storage"));
     }
 
     #[test]

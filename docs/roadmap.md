@@ -49,9 +49,18 @@ work.
 
 ## Phase 4 — Services
 
-- `async`/`await` with cooperative tasks and an event loop.
-- HTTP request/response types, routing, and a server entry point.
-- Standard library: collections, text, JSON, time, and logging.
+- **Async**: `async fn`, `await`, `task<T>`, `spawn`, `run`, and `sleep` are
+  implemented through typed task lowering and a single-thread cooperative C
+  scheduler. Scalar task results are supported; aggregate task returns remain
+  future work.
+- **HTTP runtime**: A bounded POSIX HTTP/1.1 parser, request/response API,
+  method-and-path router, and nonblocking IPv4 server are implemented in C.
+  Axle source syntax and named route-handler function references remain future
+  compiler integration.
+- **Standard-library runtime**: C APIs for logging, JSON, string-keyed map/set
+  containers, and monotonic/unix time are implemented. Axle-level builtin
+  declarations and JSON/collection value types remain future compiler
+  integration.
 
 ## Phase 5 — Toolchain and ecosystem
 

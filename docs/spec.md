@@ -120,6 +120,19 @@ escape checking for future foreign-function interfaces is not implemented.
 
 Comments start with `//` and continue to the end of the line.
 
+## Asynchronous functions
+
+An asynchronous function is declared with `async fn` and returns a `task<T>`.
+Calling an async function creates a task value; it does not run the function
+until the task is spawned or run. `await task` resumes the function only after
+the awaited task is ready. `await` is allowed only inside an async function.
+
+`spawn(task)` adds a task to the cooperative scheduler. `run(task)` runs
+scheduling until the task completes and returns its result. `sleep(milliseconds)`
+creates an asynchronous timer task. Tasks are allocated in the active arena and
+queued tasks owned by an arena are discarded when that arena is reset or
+destroyed.
+
 ## Basic type rules
 
 The `axle check` command verifies types before later compiler stages run.

@@ -1,9 +1,12 @@
+#define _POSIX_C_SOURCE 200809L
+
 #include <inttypes.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "axle_runtime.h"
 
@@ -33,7 +36,19 @@ typedef struct {
     unsigned char *data;
 } axle_vector;
 
+struct axle_task {
+    axle_task_poll_fn poll;
+    struct axle_task *next;
+    axle_arena *owner;
+    unsigned char *frame;
+    unsigned char *result;
+    int32_t status;
+    int32_t queued;
+};
+
 static _Thread_local axle_arena *axle_current_arena;
+static _Thread_local axle_task *axle_task_queue_head;
+static _Thread_local axle_task *axle_task_queue_tail;
 
 static void axle_runtime_fatal(const char *message) {
     fprintf(stderr, "axle: %s\n", message);
@@ -119,6 +134,192 @@ void axle_free(void *pointer) {
     (void)pointer;
 }
 
+axle_task *axle_task_create(axle_task_poll_fn poll, uint64_t frame_size,
+                            uint64_t result_size) {
+    if (poll == NULL) {
+        axle_runtime_fatal("task poll function cannot be null");
+    }
+    axle_task *task = axle_alloc(sizeof(*task));
+    task->poll = poll;
+    task->next = NULL;
+    task->owner = axle_current_arena;
+    task->frame = axle_alloc(frame_size);
+    task->result = axle_alloc(result_size);
+    memset(task->frame, 0, (size_t)frame_size);
+    memset(task->result, 0, (size_t)result_size);
+    task->status = 0;
+    task->queued = 0;
+    return task;
+}
+
+void *axle_task_frame(axle_task *task) {
+    if (task == NULL) {
+        axle_runtime_fatal("cannot access a null task");
+    }
+    return task->frame;
+}
+
+void *axle_task_result(axle_task *task) {
+    if (task == NULL || task->status != 1) {
+        return NULL;
+    }
+    return task->result;
+}
+
+void *axle_task_result_storage(axle_task *task) {
+    if (task == NULL) {
+        axle_runtime_fatal("cannot access a null task");
+    }
+    return task->result;
+}
+
+int32_t axle_task_ready(axle_task *task) {
+    return task != NULL && task->status != 0;
+}
+
+int32_t axle_task_status(axle_task *task) {
+    if (task == NULL) {
+        return -1;
+    }
+    return task->status;
+}
+
+static void axle_task_enqueue(axle_task *task) {
+    if (task->queued || task->status != 0) {
+        return;
+    }
+    task->next = NULL;
+    if (axle_task_queue_tail == NULL) {
+        axle_task_queue_head = task;
+    } else {
+        axle_task_queue_tail->next = task;
+    }
+    axle_task_queue_tail = task;
+    task->queued = 1;
+}
+
+void axle_task_spawn(axle_task *task) {
+    if (task == NULL) {
+        axle_runtime_fatal("cannot spawn a null task");
+    }
+    axle_task_enqueue(task);
+}
+
+static axle_task *axle_task_dequeue(void) {
+    axle_task *task = axle_task_queue_head;
+    if (task == NULL) {
+        return NULL;
+    }
+    axle_task_queue_head = task->next;
+    if (axle_task_queue_head == NULL) {
+        axle_task_queue_tail = NULL;
+    }
+    task->next = NULL;
+    task->queued = 0;
+    return task;
+}
+
+static void axle_task_discard_arena(axle_arena *arena) {
+    axle_task *previous = NULL;
+    axle_task *task = axle_task_queue_head;
+    axle_task_queue_tail = NULL;
+    while (task != NULL) {
+        axle_task *next = task->next;
+        if (task->owner == arena) {
+            task->queued = 0;
+        } else {
+            if (previous == NULL) {
+                axle_task_queue_head = task;
+            } else {
+                previous->next = task;
+            }
+            previous = task;
+            axle_task_queue_tail = task;
+        }
+        task->next = NULL;
+        task = next;
+    }
+    if (previous == NULL) {
+        axle_task_queue_head = NULL;
+    }
+}
+
+int32_t axle_task_run(axle_task *target) {
+    if (target == NULL) {
+        return -1;
+    }
+    if (target->status != 0) {
+        return target->status;
+    }
+    axle_task_enqueue(target);
+
+    while (target->status == 0) {
+        axle_task *task = axle_task_dequeue();
+        if (task == NULL) {
+            return -1;
+        }
+        if (task->status != 0) {
+            continue;
+        }
+        int32_t poll_result = task->poll(task);
+        if (poll_result > 0) {
+            task->status = 1;
+        } else if (poll_result < 0) {
+            task->status = -1;
+        } else {
+            axle_task_enqueue(task);
+        }
+        if (target->status == 0 && axle_task_queue_head == NULL) {
+            return -1;
+        }
+        if (target->status == 0) {
+            const struct timespec delay = {.tv_sec = 0, .tv_nsec = 1000000};
+            nanosleep(&delay, NULL);
+        }
+    }
+    return target->status;
+}
+
+void *axle_task_run_result(axle_task *task) {
+    if (axle_task_run(task) != 1) {
+        axle_runtime_fatal("task failed or could not make progress");
+    }
+    return axle_task_result(task);
+}
+
+typedef struct {
+    int64_t deadline_ms;
+} axle_sleep_frame;
+
+static int64_t axle_monotonic_milliseconds(void) {
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
+        axle_runtime_fatal("could not read monotonic clock");
+    }
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+static int32_t axle_sleep_poll(axle_task *task) {
+    axle_sleep_frame *frame = axle_task_frame(task);
+    if (axle_monotonic_milliseconds() < frame->deadline_ms) {
+        return 0;
+    }
+    *(int64_t *)axle_task_result_storage(task) = 0;
+    return 1;
+}
+
+axle_task *axle_sleep_task(int64_t milliseconds) {
+    if (milliseconds < 0) {
+        axle_runtime_fatal("sleep duration cannot be negative");
+    }
+    axle_task *task = axle_task_create(axle_sleep_poll, sizeof(axle_sleep_frame),
+                                       sizeof(int64_t));
+    axle_sleep_frame *frame = axle_task_frame(task);
+    int64_t now = axle_monotonic_milliseconds();
+    frame->deadline_ms = milliseconds > INT64_MAX - now ? INT64_MAX : now + milliseconds;
+    return task;
+}
+
 axle_arena *axle_arena_create(void) {
     axle_arena *arena = malloc(sizeof(axle_arena));
     if (arena == NULL) {
@@ -173,6 +374,7 @@ void axle_arena_reset(axle_arena *arena) {
     if (arena == NULL) {
         axle_runtime_fatal("cannot reset a null arena");
     }
+    axle_task_discard_arena(arena);
     axle_arena_block *block = arena->head;
     while (block != NULL) {
         block->used = 0;
@@ -188,6 +390,7 @@ void axle_arena_destroy(axle_arena *arena) {
     if (axle_current_arena == arena) {
         axle_current_arena = NULL;
     }
+    axle_task_discard_arena(arena);
     axle_arena_block *block = arena->head;
     while (block != NULL) {
         axle_arena_block *next = block->next;

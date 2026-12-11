@@ -56,6 +56,7 @@ pub struct StructField {
 pub struct Function {
     pub name: Span,
     pub is_public: bool,
+    pub is_async: bool,
     pub parameters: Vec<Parameter>,
     pub return_type: TypeRef,
     pub body: Block,
@@ -87,6 +88,9 @@ pub enum TypeKind {
     },
     Vector {
         element: Box<TypeRef>,
+    },
+    Task {
+        result: Box<TypeRef>,
     },
 }
 
@@ -201,6 +205,7 @@ pub struct FieldInitializer {
 pub enum UnaryOperator {
     Negate,
     Not,
+    Await,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -297,12 +302,14 @@ impl<'a> Parser<'a> {
                 TokenKind::Import => imports.push(self.parse_import()?),
                 TokenKind::Mod => imports.push(self.parse_module()?),
                 TokenKind::Struct => structs.push(self.parse_struct(false)?),
-                TokenKind::Fn => functions.push(self.parse_function(false)?),
+                TokenKind::Fn => functions.push(self.parse_function(false, false)?),
+                TokenKind::Async => functions.push(self.parse_async_function(false)?),
                 TokenKind::Pub => {
                     self.advance();
                     match self.current_token().kind {
                         TokenKind::Struct => structs.push(self.parse_struct(true)?),
-                        TokenKind::Fn => functions.push(self.parse_function(true)?),
+                        TokenKind::Fn => functions.push(self.parse_function(true, false)?),
+                        TokenKind::Async => functions.push(self.parse_async_function(true)?),
                         _ => return Err(self.unexpected("`fn` or `struct` after `pub`")),
                     }
                 }
@@ -399,7 +406,12 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_function(&mut self, is_public: bool) -> Result<Function, ParseError> {
+    fn parse_async_function(&mut self, is_public: bool) -> Result<Function, ParseError> {
+        self.expect(TokenKind::Async, "`async`")?;
+        self.parse_function(is_public, true)
+    }
+
+    fn parse_function(&mut self, is_public: bool, is_async: bool) -> Result<Function, ParseError> {
         let start = self.expect(TokenKind::Fn, "`fn`")?;
         let name = self.expect(TokenKind::Identifier, "function name")?;
         self.expect(TokenKind::LeftParen, "`(`")?;
@@ -421,6 +433,7 @@ impl<'a> Parser<'a> {
         Ok(Function {
             name: token_span(&name),
             is_public,
+            is_async,
             parameters,
             return_type,
             span: Span::cover(token_span(&start), body.span),
@@ -442,7 +455,7 @@ impl<'a> Parser<'a> {
     fn parse_type(&mut self) -> Result<TypeRef, ParseError> {
         let token = self.current_token();
         if token.kind == TokenKind::Identifier
-            && token.text(self.source) == "vec"
+            && matches!(token.text(self.source), "vec" | "task")
             && self.peek_token(1).kind == TokenKind::Less
         {
             let start = self.advance();
@@ -450,8 +463,14 @@ impl<'a> Parser<'a> {
             let element = self.parse_type()?;
             let end = self.expect(TokenKind::Greater, "`>`")?;
             return Ok(TypeRef {
-                kind: TypeKind::Vector {
-                    element: Box::new(element),
+                kind: if start.text(self.source) == "vec" {
+                    TypeKind::Vector {
+                        element: Box::new(element),
+                    }
+                } else {
+                    TypeKind::Task {
+                        result: Box::new(element),
+                    }
                 },
                 span: Span::cover(token_span(&start), token_span(&end)),
             });
@@ -775,6 +794,7 @@ impl<'a> Parser<'a> {
         let operator = match token.kind {
             TokenKind::Bang => UnaryOperator::Not,
             TokenKind::Minus => UnaryOperator::Negate,
+            TokenKind::Await => UnaryOperator::Await,
             _ => return self.parse_primary(),
         };
         self.advance();
@@ -1030,6 +1050,28 @@ fn binary_operator(kind: TokenKind) -> BinaryOperator {
 #[cfg(test)]
 mod tests {
     use super::{parse, BinaryOperator, ExprKind, ParseErrorKind, StatementKind};
+
+    #[test]
+    fn parses_async_functions_and_await_expressions() {
+        let program = parse(
+            "async fn work() -> int { let value = await sleep(1); return value; }
+             fn main() -> int { let task = work(); let value = await task; return value; }",
+        )
+        .unwrap();
+        assert!(program.functions[0].is_async);
+        assert!(!program.functions[1].is_async);
+        assert!(matches!(
+            &program.functions[0].body.statements[0].kind,
+            StatementKind::Let { initializer, .. }
+                if matches!(
+                    initializer.kind,
+                    ExprKind::Unary {
+                        operator: super::UnaryOperator::Await,
+                        ..
+                    }
+                )
+        ));
+    }
 
     #[test]
     fn parses_every_example_program() {

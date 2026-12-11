@@ -3,7 +3,7 @@ use axle_parser::{
     UnaryOperator,
 };
 use axle_types::{
-    ArrayId, Builtin, FunctionId, LocalId, StructId, SymbolId, Type, TypeInfo, VectorId,
+    ArrayId, Builtin, FunctionId, LocalId, StructId, SymbolId, TaskId, Type, TypeInfo, VectorId,
 };
 use std::fmt;
 
@@ -12,6 +12,7 @@ pub struct IrProgram {
     pub structs: Vec<IrStruct>,
     pub arrays: Vec<IrArray>,
     pub vectors: Vec<IrVector>,
+    pub tasks: Vec<IrTask>,
     pub functions: Vec<IrFunction>,
     pub span: Span,
 }
@@ -42,12 +43,19 @@ pub struct IrVector {
     pub element: Type,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IrTask {
+    pub id: TaskId,
+    pub result: Type,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IrFunction {
     pub id: FunctionId,
     pub name: Span,
     pub parameters: Vec<IrParameter>,
     pub return_type: Type,
+    pub is_async: bool,
     pub body: IrBlock,
     pub span: Span,
 }
@@ -163,6 +171,13 @@ pub enum IrExprKind {
     Pop {
         vector: Box<IrExpr>,
     },
+    TaskBuiltin {
+        builtin: TaskBuiltin,
+        argument: Box<IrExpr>,
+    },
+    Await {
+        task: Box<IrExpr>,
+    },
     Call {
         function: FunctionId,
         arguments: Vec<IrExpr>,
@@ -182,6 +197,13 @@ pub enum IrExprKind {
 pub enum IrUnaryOperator {
     Negate,
     Not,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskBuiltin {
+    Spawn,
+    Run,
+    Sleep,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -259,6 +281,15 @@ pub fn lower(program: &Program, type_info: &TypeInfo) -> Result<IrProgram, Lower
             element: vector.element,
         })
         .collect();
+    let tasks = type_info
+        .tasks
+        .iter()
+        .enumerate()
+        .map(|(index, task)| IrTask {
+            id: TaskId(index),
+            result: task.result,
+        })
+        .collect();
 
     let functions = program
         .functions
@@ -291,6 +322,7 @@ pub fn lower(program: &Program, type_info: &TypeInfo) -> Result<IrProgram, Lower
                 name: function.name,
                 parameters,
                 return_type: lower_type(type_info, &function.return_type)?,
+                is_async: function.is_async,
                 body: lower_block(&function.body, type_info)?,
                 span: function.span,
             })
@@ -301,6 +333,7 @@ pub fn lower(program: &Program, type_info: &TypeInfo) -> Result<IrProgram, Lower
         structs,
         arrays,
         vectors,
+        tasks,
         functions,
         span: program.span,
     })
@@ -500,6 +533,26 @@ fn lower_expression(expression: &Expr, type_info: &TypeInfo) -> Result<IrExpr, L
                 IrExprKind::Pop {
                     vector: Box::new(lower_expression(&arguments[0], type_info)?),
                 }
+            } else if matches!(
+                type_info.symbols.get(name),
+                Some(SymbolId::Builtin(Builtin::Spawn | Builtin::Run | Builtin::Sleep))
+            ) {
+                if arguments.len() != 1 {
+                    return Err(LowerError {
+                        span: *name,
+                        message: "task builtin must have exactly 1 argument",
+                    });
+                }
+                let builtin = match type_info.symbols.get(name) {
+                    Some(SymbolId::Builtin(Builtin::Spawn)) => TaskBuiltin::Spawn,
+                    Some(SymbolId::Builtin(Builtin::Run)) => TaskBuiltin::Run,
+                    Some(SymbolId::Builtin(Builtin::Sleep)) => TaskBuiltin::Sleep,
+                    _ => unreachable!(),
+                };
+                IrExprKind::TaskBuiltin {
+                    builtin,
+                    argument: Box::new(lower_expression(&arguments[0], type_info)?),
+                }
             } else {
                 IrExprKind::Call {
                     function: function_id(type_info, *name)?,
@@ -508,6 +561,11 @@ fn lower_expression(expression: &Expr, type_info: &TypeInfo) -> Result<IrExpr, L
                         .map(|argument| lower_expression(argument, type_info))
                         .collect::<Result<_, _>>()?,
                 }
+            }
+        }
+        ExprKind::Unary { operator, operand } if *operator == UnaryOperator::Await => {
+            IrExprKind::Await {
+                task: Box::new(lower_expression(operand, type_info)?),
             }
         }
         ExprKind::Unary { operator, operand } => IrExprKind::Unary {
@@ -615,6 +673,7 @@ fn lower_unary_operator(operator: UnaryOperator) -> IrUnaryOperator {
     match operator {
         UnaryOperator::Negate => IrUnaryOperator::Negate,
         UnaryOperator::Not => IrUnaryOperator::Not,
+        UnaryOperator::Await => unreachable!("await is lowered separately"),
     }
 }
 

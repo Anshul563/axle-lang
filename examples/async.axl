@@ -1,0 +1,11 @@
+async fn work() -> int {
+    let value = await sleep(1);
+    return value;
+}
+
+fn main() -> int {
+    let task = work();
+    let value = run(task);
+    print(value);
+    return 0;
+}
