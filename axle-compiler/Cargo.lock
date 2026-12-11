@@ -16,8 +16,19 @@ name = "axle_cli"
 version = "0.1.0"
 dependencies = [
  "axle_cfg",
+ "axle_codegen",
  "axle_ir",
  "axle_lexer",
+ "axle_parser",
+ "axle_types",
+]
+
+[[package]]
+name = "axle_codegen"
+version = "0.1.0"
+dependencies = [
+ "axle_cfg",
+ "axle_ir",
  "axle_parser",
  "axle_types",
 ]

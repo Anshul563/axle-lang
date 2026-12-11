@@ -8,8 +8,8 @@ can be freed together after a response is sent.
 ## Status
 
 Axle is an early prototype. The lexer, parser, type checker, structured IR, and
-control-flow graph lowering are present; the CLI can parse, type-check, and
-display these representations. Native code generation is not implemented yet.
+control-flow graph lowering are present. The CLI can emit QBE IL for 64-bit
+Linux (amd64 SysV), but does not invoke QBE or link an executable for you.
 The language definition lives in [`docs/spec.md`](docs/spec.md).
 
 ## Repository layout
@@ -33,6 +33,18 @@ cargo run -p axle_cli --bin axle -- parse ../examples/hello.axl
 cargo run -p axle_cli --bin axle -- check ../examples/factorial.axl
 cargo run -p axle_cli --bin axle -- ir ../examples/hello.axl
 cargo run -p axle_cli --bin axle -- cfg ../examples/fizzbuzz.axl
+cargo run -p axle_cli --bin axle -- qbe ../examples/hello.axl > /tmp/hello.ssa
 ```
 
+To produce and run a native binary, install QBE and a C compiler, then from
+`axle-compiler/` run:
+
+```sh
+qbe -t amd64_sysv -o /tmp/hello.s /tmp/hello.ssa
+cc /tmp/hello.s runtime/axle_runtime.c -o /tmp/hello
+/tmp/hello
+```
+
+`axle_codegen` writes string literals as byte arrays plus lengths so printing
+and string equality work for UTF-8 data without relying on NUL termination.
 Run the documentation site with `cd web && npm run dev`.

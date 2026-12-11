@@ -14,9 +14,10 @@ fn main() -> ExitCode {
         [_, command, path] if command == "check" => check_file(path),
         [_, command, path] if command == "ir" => ir_file(path),
         [_, command, path] if command == "cfg" => cfg_file(path),
+        [_, command, path] if command == "qbe" => qbe_file(path),
         _ => {
             eprintln!(
-                "Usage: axle [--version] | axle parse <file.axl> | axle check <file.axl> | axle ir <file.axl> | axle cfg <file.axl>"
+                "Usage: axle [--version] | axle parse <file.axl> | axle check <file.axl> | axle ir <file.axl> | axle cfg <file.axl> | axle qbe <file.axl>"
             );
             ExitCode::from(2)
         }
@@ -100,6 +101,51 @@ fn cfg_file(path: &str) -> ExitCode {
         Err(error) => {
             eprintln!(
                 "axle: CFG lowering failed at byte {}: {}",
+                error.span.offset, error.message
+            );
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn qbe_file(path: &str) -> ExitCode {
+    let (source, program) = match load_program(path) {
+        Ok(parsed) => parsed,
+        Err(status) => return status,
+    };
+    let type_info = match check_program(&program, &source, path) {
+        Ok(type_info) => type_info,
+        Err(status) => return status,
+    };
+    let ir = match axle_ir::lower(&program, &type_info) {
+        Ok(ir) => ir,
+        Err(error) => {
+            eprintln!(
+                "axle: IR lowering failed at byte {}: {}",
+                error.span.offset, error.message
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+    let cfg = match axle_cfg::lower(&ir) {
+        Ok(cfg) => cfg,
+        Err(error) => {
+            eprintln!(
+                "axle: CFG lowering failed at byte {}: {}",
+                error.span.offset, error.message
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+
+    match axle_codegen::emit_qbe(&cfg, &source) {
+        Ok(qbe) => {
+            print!("{qbe}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!(
+                "axle: QBE code generation failed at byte {}: {}",
                 error.span.offset, error.message
             );
             ExitCode::FAILURE

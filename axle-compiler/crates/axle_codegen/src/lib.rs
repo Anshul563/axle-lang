@@ -1,0 +1,855 @@
+use axle_cfg::{
+    BasicBlock, BlockId, CfgFunction, CfgProgram, Constant, Instruction, InstructionKind,
+    Terminator, ValueId,
+};
+use axle_ir::{IrBinaryOperator, IrUnaryOperator};
+use axle_parser::Span;
+use axle_types::{FunctionId, LocalId, Type};
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::fmt::Write as _;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodegenError {
+    pub span: Span,
+    pub message: String,
+}
+
+impl fmt::Display for CodegenError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{} at byte {}", self.message, self.span.offset)
+    }
+}
+
+impl std::error::Error for CodegenError {}
+
+pub fn emit_qbe(program: &CfgProgram, source: &str) -> Result<String, CodegenError> {
+    let mut emitter = ModuleEmitter {
+        program,
+        source,
+        data_definitions: Vec::new(),
+        next_string_id: 0,
+        next_scratch_id: 0,
+    };
+
+    let main_function = emitter.find_main()?;
+    let mut functions = Vec::with_capacity(program.functions.len());
+    for (index, function) in program.functions.iter().enumerate() {
+        if function.id.0 != index {
+            return Err(emitter.error(function.name, "function IDs must match their order"));
+        }
+        functions.push(emitter.emit_function(function)?);
+    }
+
+    let mut output = String::from("# Axle QBE IL (amd64 SysV)\n\n");
+    for definition in emitter.data_definitions {
+        output.push_str(&definition);
+        output.push('\n');
+    }
+    for function in functions {
+        output.push_str(&function);
+        output.push('\n');
+    }
+    if let Some(function_id) = main_function {
+        writeln!(
+            output,
+            "export function w $main() {{\n@axle_entry\n\t%axle_main_result =l call $axle_fn{}()\n\tret %axle_main_result\n}}",
+            function_id.0
+        )
+        .expect("writing to a String cannot fail");
+    }
+    Ok(output)
+}
+
+struct ModuleEmitter<'a> {
+    program: &'a CfgProgram,
+    source: &'a str,
+    data_definitions: Vec<String>,
+    next_string_id: usize,
+    next_scratch_id: usize,
+}
+
+impl ModuleEmitter<'_> {
+    fn find_main(&self) -> Result<Option<FunctionId>, CodegenError> {
+        let mut main = None;
+        for function in &self.program.functions {
+            if self.source_text(function.name)? == "main" {
+                if main.is_some() {
+                    return Err(self.error(function.name, "duplicate `main` function"));
+                }
+                if !function.parameters.is_empty() || function.return_type != Type::Int {
+                    return Err(self.error(
+                        function.name,
+                        "`main` must have signature `fn main() -> int` for the native entry point",
+                    ));
+                }
+                main = Some(function.id);
+            }
+        }
+        Ok(main)
+    }
+
+    fn emit_function(&mut self, function: &CfgFunction) -> Result<String, CodegenError> {
+        self.validate_function(function)?;
+        let value_types = collect_value_types(function)?;
+        let negated_min_literals = collect_negated_min_literals(function, self.source);
+        let locals: HashMap<LocalId, Type> = function
+            .locals
+            .iter()
+            .map(|local| (local.id, local.ty))
+            .collect();
+        let mut output = String::new();
+
+        write!(
+            output,
+            "function {} $axle_fn{}(",
+            qbe_type(function.return_type),
+            function.id.0
+        )
+        .expect("writing to a String cannot fail");
+        for (index, parameter) in function.parameters.iter().enumerate() {
+            if index != 0 {
+                output.push_str(", ");
+            }
+            write!(output, "{} %p{}", qbe_type(parameter.ty), parameter.index)
+                .expect("writing to a String cannot fail");
+        }
+        output.push_str(") {\n");
+
+        for block in &function.blocks {
+            writeln!(output, "@b{}", block.id.0).expect("writing to a String cannot fail");
+            if block.id == function.entry {
+                self.emit_entry_allocations(function, &mut output)?;
+            }
+            for instruction in &block.instructions {
+                self.emit_instruction(
+                    function,
+                    instruction,
+                    &locals,
+                    &value_types,
+                    &negated_min_literals,
+                    &mut output,
+                )?;
+            }
+            self.emit_terminator(function, block, &value_types, &mut output)?;
+        }
+
+        output.push_str("}\n");
+        Ok(output)
+    }
+
+    fn validate_function(&self, function: &CfgFunction) -> Result<(), CodegenError> {
+        if function.blocks.is_empty() || function.entry != BlockId(0) {
+            return Err(self.error(function.span, "function must have entry block zero"));
+        }
+        for (index, block) in function.blocks.iter().enumerate() {
+            if block.id.0 != index {
+                return Err(self.error(block.span, "basic block IDs must match their order"));
+            }
+            if matches!(&block.terminator, Terminator::Goto(BlockId(0)))
+                || matches!(
+                    &block.terminator,
+                    Terminator::Branch {
+                        then_block: BlockId(0),
+                        ..
+                    } | Terminator::Branch {
+                        else_block: BlockId(0),
+                        ..
+                    }
+                )
+            {
+                return Err(self.error(block.span, "control flow cannot jump to the entry block"));
+            }
+        }
+        for (index, parameter) in function.parameters.iter().enumerate() {
+            if parameter.index != index {
+                return Err(self.error(parameter.span, "parameter indexes must be sequential"));
+            }
+            if !function
+                .locals
+                .iter()
+                .any(|local| local.id == parameter.local && local.ty == parameter.ty)
+            {
+                return Err(self.error(parameter.span, "parameter has no matching local slot"));
+            }
+        }
+        Ok(())
+    }
+
+    fn emit_entry_allocations(
+        &self,
+        function: &CfgFunction,
+        output: &mut String,
+    ) -> Result<(), CodegenError> {
+        for local in &function.locals {
+            let (instruction, size) = match local.ty {
+                Type::Bool => ("alloc4", 4),
+                Type::Int | Type::String => ("alloc8", 8),
+            };
+            writeln!(output, "\t%slot{} =l {instruction} {size}", local.id.0)
+                .expect("writing to a String cannot fail");
+        }
+        for parameter in &function.parameters {
+            let local = function
+                .locals
+                .iter()
+                .find(|local| local.id == parameter.local)
+                .ok_or_else(|| {
+                    self.error(parameter.span, "parameter has no matching local slot")
+                })?;
+            if local.ty != parameter.ty {
+                return Err(self.error(parameter.span, "parameter and local slot types differ"));
+            }
+            writeln!(
+                output,
+                "\t{} %p{}, %slot{}",
+                store_instruction(parameter.ty),
+                parameter.index,
+                parameter.local.0
+            )
+            .expect("writing to a String cannot fail");
+        }
+        Ok(())
+    }
+
+    fn emit_instruction(
+        &mut self,
+        function: &CfgFunction,
+        instruction: &Instruction,
+        locals: &HashMap<LocalId, Type>,
+        value_types: &HashMap<ValueId, Type>,
+        negated_min_literals: &HashSet<ValueId>,
+        output: &mut String,
+    ) -> Result<(), CodegenError> {
+        match &instruction.kind {
+            InstructionKind::Constant { result, ty, value } => {
+                let value = match value {
+                    Constant::IntegerLiteral(span) => {
+                        let text = self.source_text(*span)?;
+                        match text.parse::<i64>() {
+                            Ok(value) => value.to_string(),
+                            Err(_)
+                                if negated_min_literals.contains(result)
+                                    && text.parse::<u64>().ok() == Some(1_u64 << 63) =>
+                            {
+                                i64::MIN.to_string()
+                            }
+                            Err(_) => {
+                                return Err(self.error(
+                                    *span,
+                                    "integer literal is outside the signed 64-bit range",
+                                ));
+                            }
+                        }
+                    }
+                    Constant::Bool(value) => {
+                        if *ty != Type::Bool {
+                            return Err(
+                                self.error(instruction.span, "boolean constant has non-bool type")
+                            );
+                        }
+                        usize::from(*value).to_string()
+                    }
+                    Constant::StringLiteral(span) => {
+                        if *ty != Type::String {
+                            return Err(
+                                self.error(instruction.span, "string constant has non-string type")
+                            );
+                        }
+                        self.emit_string_constant(*span)?
+                    }
+                };
+                writeln!(output, "\t%v{} ={} copy {value}", result.0, qbe_type(*ty))
+                    .expect("writing to a String cannot fail");
+            }
+            InstructionKind::LoadLocal { result, local, ty } => {
+                let local_type = self.local_type(locals, *local, instruction.span)?;
+                if local_type != *ty {
+                    return Err(self.error(instruction.span, "load type does not match local slot"));
+                }
+                writeln!(
+                    output,
+                    "\t%v{} ={} {} %slot{}",
+                    result.0,
+                    qbe_type(*ty),
+                    load_instruction(*ty),
+                    local.0
+                )
+                .expect("writing to a String cannot fail");
+            }
+            InstructionKind::StoreLocal { local, value } => {
+                let ty = self.local_type(locals, *local, instruction.span)?;
+                self.require_value_type(value_types, *value, ty, instruction.span)?;
+                writeln!(
+                    output,
+                    "\t{} %v{}, %slot{}",
+                    store_instruction(ty),
+                    value.0,
+                    local.0
+                )
+                .expect("writing to a String cannot fail");
+            }
+            InstructionKind::Call {
+                result,
+                function: function_id,
+                arguments,
+                ty,
+            } => {
+                let callee = self.function(*function_id, instruction.span)?;
+                if arguments.len() != callee.parameters.len() {
+                    return Err(self.error(
+                        instruction.span,
+                        "call argument count does not match function",
+                    ));
+                }
+                if callee.return_type != *ty {
+                    return Err(
+                        self.error(instruction.span, "call result type does not match function")
+                    );
+                }
+                write!(
+                    output,
+                    "\t%v{} ={} call $axle_fn{}(",
+                    result.0,
+                    qbe_type(*ty),
+                    function_id.0
+                )
+                .expect("writing to a String cannot fail");
+                for (index, (argument, parameter)) in
+                    arguments.iter().zip(&callee.parameters).enumerate()
+                {
+                    if index != 0 {
+                        output.push_str(", ");
+                    }
+                    self.require_value_type(
+                        value_types,
+                        *argument,
+                        parameter.ty,
+                        instruction.span,
+                    )?;
+                    write!(output, "{} %v{}", qbe_type(parameter.ty), argument.0)
+                        .expect("writing to a String cannot fail");
+                }
+                output.push_str(")\n");
+            }
+            InstructionKind::Unary {
+                result,
+                operator,
+                operand,
+                ty,
+            } => {
+                let operand_type = *value_types.get(operand).ok_or_else(|| {
+                    self.error(instruction.span, "unary operand has no value definition")
+                })?;
+                let operation = match operator {
+                    IrUnaryOperator::Negate if operand_type == Type::Int && *ty == Type::Int => {
+                        "neg"
+                    }
+                    IrUnaryOperator::Not if operand_type == Type::Bool && *ty == Type::Bool => {
+                        "ceqw"
+                    }
+                    _ => return Err(self.error(instruction.span, "invalid unary operation in CFG")),
+                };
+                if *operator == IrUnaryOperator::Not {
+                    writeln!(output, "\t%v{} =w {operation} %v{}, 0", result.0, operand.0)
+                        .expect("writing to a String cannot fail");
+                } else if negated_min_literals.contains(operand) {
+                    writeln!(output, "\t%v{} =l copy %v{}", result.0, operand.0)
+                        .expect("writing to a String cannot fail");
+                } else {
+                    writeln!(output, "\t%v{} =l {operation} %v{}", result.0, operand.0)
+                        .expect("writing to a String cannot fail");
+                }
+            }
+            InstructionKind::Binary {
+                result,
+                operator,
+                left,
+                right,
+                ty,
+            } => self.emit_binary(
+                instruction.span,
+                *result,
+                *operator,
+                *left,
+                *right,
+                *ty,
+                value_types,
+                output,
+            )?,
+            InstructionKind::Phi {
+                result,
+                ty,
+                incoming,
+            } => {
+                if incoming.len() < 2 {
+                    return Err(self.error(instruction.span, "phi must have at least two inputs"));
+                }
+                write!(output, "\t%v{} ={} phi ", result.0, qbe_type(*ty))
+                    .expect("writing to a String cannot fail");
+                for (index, (block, value)) in incoming.iter().enumerate() {
+                    if block.0 >= function.blocks.len() {
+                        return Err(self.error(instruction.span, "phi refers to a missing block"));
+                    }
+                    self.require_value_type(value_types, *value, *ty, instruction.span)?;
+                    if index != 0 {
+                        output.push_str(", ");
+                    }
+                    write!(output, "@b{} %v{}", block.0, value.0)
+                        .expect("writing to a String cannot fail");
+                }
+                output.push('\n');
+            }
+            InstructionKind::Print { value } => {
+                let ty = *value_types.get(value).ok_or_else(|| {
+                    self.error(instruction.span, "print operand has no value definition")
+                })?;
+                match ty {
+                    Type::Int => {
+                        writeln!(output, "\tcall $axle_print_int(l %v{})", value.0)
+                            .expect("writing to a String cannot fail");
+                    }
+                    Type::Bool => {
+                        writeln!(output, "\tcall $axle_print_bool(w %v{})", value.0)
+                            .expect("writing to a String cannot fail");
+                    }
+                    Type::String => {
+                        let (data, length) = self.emit_string_parts(*value, output)?;
+                        writeln!(output, "\tcall $axle_print_string(l {data}, l {length})")
+                            .expect("writing to a String cannot fail");
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_binary(
+        &mut self,
+        span: Span,
+        result: ValueId,
+        operator: IrBinaryOperator,
+        left: ValueId,
+        right: ValueId,
+        result_type: Type,
+        value_types: &HashMap<ValueId, Type>,
+        output: &mut String,
+    ) -> Result<(), CodegenError> {
+        let left_type = *value_types
+            .get(&left)
+            .ok_or_else(|| self.error(span, "left operand has no value definition"))?;
+        let right_type = *value_types
+            .get(&right)
+            .ok_or_else(|| self.error(span, "right operand has no value definition"))?;
+        if left_type != right_type {
+            return Err(self.error(span, "binary operands have different types"));
+        }
+
+        if matches!(
+            operator,
+            IrBinaryOperator::Equal | IrBinaryOperator::NotEqual
+        ) && left_type == Type::String
+        {
+            let (left_data, left_length) = self.emit_string_parts(left, output)?;
+            let (right_data, right_length) = self.emit_string_parts(right, output)?;
+            let equal_result = self.fresh_scratch();
+            writeln!(
+                output,
+                "\t{equal_result} =w call $axle_string_equal(l {left_data}, l {left_length}, l {right_data}, l {right_length})"
+            )
+            .expect("writing to a String cannot fail");
+            if operator == IrBinaryOperator::Equal {
+                writeln!(output, "\t%v{} =w copy {equal_result}", result.0)
+                    .expect("writing to a String cannot fail");
+            } else {
+                writeln!(output, "\t%v{} =w ceqw {equal_result}, 0", result.0)
+                    .expect("writing to a String cannot fail");
+            }
+            if result_type != Type::Bool {
+                return Err(self.error(span, "string comparison result must be bool"));
+            }
+            return Ok(());
+        }
+
+        let (operation, output_type) = match operator {
+            IrBinaryOperator::Add if left_type == Type::Int => ("add", Type::Int),
+            IrBinaryOperator::Subtract if left_type == Type::Int => ("sub", Type::Int),
+            IrBinaryOperator::Multiply if left_type == Type::Int => ("mul", Type::Int),
+            IrBinaryOperator::Divide if left_type == Type::Int => ("div", Type::Int),
+            IrBinaryOperator::Remainder if left_type == Type::Int => ("rem", Type::Int),
+            IrBinaryOperator::Equal => (
+                if left_type == Type::Bool {
+                    "ceqw"
+                } else {
+                    "ceql"
+                },
+                Type::Bool,
+            ),
+            IrBinaryOperator::NotEqual => (
+                if left_type == Type::Bool {
+                    "cnew"
+                } else {
+                    "cnel"
+                },
+                Type::Bool,
+            ),
+            IrBinaryOperator::Less if left_type == Type::Int => ("csltl", Type::Bool),
+            IrBinaryOperator::LessEqual if left_type == Type::Int => ("cslel", Type::Bool),
+            IrBinaryOperator::Greater if left_type == Type::Int => ("csgtl", Type::Bool),
+            IrBinaryOperator::GreaterEqual if left_type == Type::Int => ("csgel", Type::Bool),
+            _ => return Err(self.error(span, "unsupported binary operation in CFG")),
+        };
+        if result_type != output_type {
+            return Err(self.error(span, "binary result type does not match operator"));
+        }
+        writeln!(
+            output,
+            "\t%v{} ={} {operation} %v{}, %v{}",
+            result.0,
+            qbe_type(output_type),
+            left.0,
+            right.0
+        )
+        .expect("writing to a String cannot fail");
+        Ok(())
+    }
+
+    fn emit_terminator(
+        &self,
+        function: &CfgFunction,
+        block: &BasicBlock,
+        value_types: &HashMap<ValueId, Type>,
+        output: &mut String,
+    ) -> Result<(), CodegenError> {
+        match &block.terminator {
+            Terminator::Goto(target) => {
+                self.require_block(function, *target, block.span)?;
+                writeln!(output, "\tjmp @b{}", target.0).expect("writing to a String cannot fail");
+            }
+            Terminator::Branch {
+                condition,
+                then_block,
+                else_block,
+            } => {
+                self.require_value_type(value_types, *condition, Type::Bool, block.span)?;
+                self.require_block(function, *then_block, block.span)?;
+                self.require_block(function, *else_block, block.span)?;
+                writeln!(
+                    output,
+                    "\tjnz %v{}, @b{}, @b{}",
+                    condition.0, then_block.0, else_block.0
+                )
+                .expect("writing to a String cannot fail");
+            }
+            Terminator::Return(value) => {
+                self.require_value_type(value_types, *value, function.return_type, block.span)?;
+                writeln!(output, "\tret %v{}", value.0).expect("writing to a String cannot fail");
+            }
+            Terminator::Unreachable => {
+                output.push_str("\thlt\n");
+            }
+        }
+        Ok(())
+    }
+
+    fn emit_string_constant(&mut self, span: Span) -> Result<String, CodegenError> {
+        let contents = self
+            .source_text(span)?
+            .strip_prefix('"')
+            .and_then(|text| text.strip_suffix('"'))
+            .ok_or_else(|| self.error(span, "invalid string literal span"))?
+            .as_bytes()
+            .to_vec();
+        let id = self.next_string_id;
+        self.next_string_id += 1;
+        let bytes_name = format!("$axle_string_bytes_{id}");
+        let header_name = format!("$axle_string_{id}");
+        let bytes = &contents;
+        let mut byte_definition = format!("data {bytes_name} = align 1 {{\n");
+        if bytes.is_empty() {
+            byte_definition.push_str("\tb 0\n");
+        } else {
+            for chunk in bytes.chunks(16) {
+                byte_definition.push('\t');
+                for (index, byte) in chunk.iter().enumerate() {
+                    if index != 0 {
+                        byte_definition.push_str(", ");
+                    }
+                    write!(byte_definition, "b {byte}").expect("writing to a String cannot fail");
+                }
+                byte_definition.push('\n');
+            }
+        }
+        byte_definition.push_str("}\n");
+        self.data_definitions.push(byte_definition);
+        self.data_definitions.push(format!(
+            "data {header_name} = align 8 {{ l {bytes_name}, l {} }}\n",
+            bytes.len()
+        ));
+        Ok(header_name)
+    }
+
+    fn emit_string_parts(
+        &mut self,
+        value: ValueId,
+        output: &mut String,
+    ) -> Result<(String, String), CodegenError> {
+        let data = self.fresh_scratch();
+        let length_address = self.fresh_scratch();
+        let length = self.fresh_scratch();
+        writeln!(output, "\t{data} =l loadl %v{}", value.0)
+            .expect("writing to a String cannot fail");
+        writeln!(output, "\t{length_address} =l add %v{}, 8", value.0)
+            .expect("writing to a String cannot fail");
+        writeln!(output, "\t{length} =l loadl {length_address}")
+            .expect("writing to a String cannot fail");
+        Ok((data, length))
+    }
+
+    fn fresh_scratch(&mut self) -> String {
+        let id = self.next_scratch_id;
+        self.next_scratch_id += 1;
+        format!("%cg{id}")
+    }
+
+    fn function(&self, id: FunctionId, span: Span) -> Result<&CfgFunction, CodegenError> {
+        self.program
+            .functions
+            .get(id.0)
+            .filter(|function| function.id == id)
+            .ok_or_else(|| self.error(span, "call refers to a missing function"))
+    }
+
+    fn local_type(
+        &self,
+        locals: &HashMap<LocalId, Type>,
+        id: LocalId,
+        span: Span,
+    ) -> Result<Type, CodegenError> {
+        locals
+            .get(&id)
+            .copied()
+            .ok_or_else(|| self.error(span, "instruction refers to a missing local slot"))
+    }
+
+    fn require_value_type(
+        &self,
+        value_types: &HashMap<ValueId, Type>,
+        value: ValueId,
+        expected: Type,
+        span: Span,
+    ) -> Result<(), CodegenError> {
+        match value_types.get(&value) {
+            Some(actual) if *actual == expected => Ok(()),
+            Some(_) => Err(self.error(span, "value type does not match its use")),
+            None => Err(self.error(span, "instruction refers to an undefined value")),
+        }
+    }
+
+    fn require_block(
+        &self,
+        function: &CfgFunction,
+        id: BlockId,
+        span: Span,
+    ) -> Result<(), CodegenError> {
+        if function
+            .blocks
+            .get(id.0)
+            .is_some_and(|block| block.id == id)
+        {
+            Ok(())
+        } else {
+            Err(self.error(span, "control flow refers to a missing block"))
+        }
+    }
+
+    fn source_text(&self, span: Span) -> Result<&str, CodegenError> {
+        let end = span
+            .offset
+            .checked_add(span.length)
+            .ok_or_else(|| self.error(span, "source span is outside the input"))?;
+        self.source
+            .get(span.offset..end)
+            .ok_or_else(|| self.error(span, "source span is outside the input"))
+    }
+
+    fn error(&self, span: Span, message: impl Into<String>) -> CodegenError {
+        CodegenError {
+            span,
+            message: message.into(),
+        }
+    }
+}
+
+fn collect_value_types(function: &CfgFunction) -> Result<HashMap<ValueId, Type>, CodegenError> {
+    let mut value_types = HashMap::new();
+    for block in &function.blocks {
+        for instruction in &block.instructions {
+            let definition = match &instruction.kind {
+                InstructionKind::Constant { result, ty, .. }
+                | InstructionKind::LoadLocal { result, ty, .. }
+                | InstructionKind::Call { result, ty, .. }
+                | InstructionKind::Unary { result, ty, .. }
+                | InstructionKind::Binary { result, ty, .. }
+                | InstructionKind::Phi { result, ty, .. } => Some((*result, *ty)),
+                InstructionKind::StoreLocal { .. } | InstructionKind::Print { .. } => None,
+            };
+            if let Some((result, ty)) = definition
+                && value_types.insert(result, ty).is_some()
+            {
+                return Err(CodegenError {
+                    span: instruction.span,
+                    message: "temporary value is defined more than once".to_owned(),
+                });
+            }
+        }
+    }
+    Ok(value_types)
+}
+
+fn collect_negated_min_literals(function: &CfgFunction, source: &str) -> HashSet<ValueId> {
+    let integer_constants: HashMap<ValueId, Span> = function
+        .blocks
+        .iter()
+        .flat_map(|block| &block.instructions)
+        .filter_map(|instruction| match &instruction.kind {
+            InstructionKind::Constant {
+                result,
+                value: Constant::IntegerLiteral(span),
+                ..
+            } => Some((*result, *span)),
+            _ => None,
+        })
+        .collect();
+    function
+        .blocks
+        .iter()
+        .flat_map(|block| &block.instructions)
+        .filter_map(|instruction| match &instruction.kind {
+            InstructionKind::Unary {
+                operator: IrUnaryOperator::Negate,
+                operand,
+                ..
+            } => integer_constants.get(operand).and_then(|span| {
+                let end = span.offset.checked_add(span.length)?;
+                let text = source.get(span.offset..end)?;
+                (text.parse::<u64>().ok() == Some(1_u64 << 63)).then_some(*operand)
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+fn qbe_type(ty: Type) -> &'static str {
+    match ty {
+        Type::Int | Type::String => "l",
+        Type::Bool => "w",
+    }
+}
+
+fn load_instruction(ty: Type) -> &'static str {
+    match ty {
+        Type::Int | Type::String => "loadl",
+        Type::Bool => "loadw",
+    }
+}
+
+fn store_instruction(ty: Type) -> &'static str {
+    match ty {
+        Type::Int | Type::String => "storel",
+        Type::Bool => "storew",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axle_cfg::lower as lower_cfg;
+    use axle_ir::lower as lower_ir;
+    use axle_parser::parse;
+    use axle_types::check;
+
+    fn emit_source(source: &str) -> Result<String, CodegenError> {
+        let program = parse(source).expect("source should parse");
+        let type_info = check(&program, source).expect("source should type-check");
+        let ir = lower_ir(&program, &type_info).expect("source should lower to typed IR");
+        let cfg = lower_cfg(&ir).expect("typed IR should lower to CFG");
+        emit_qbe(&cfg, source)
+    }
+
+    #[test]
+    fn emits_integer_functions_and_native_main_wrapper() {
+        let output = emit_source(
+            "fn double(value: int) -> int { return value * 2; }\
+             fn main() -> int { print(double(21)); return 0; }",
+        )
+        .expect("source should emit QBE");
+
+        assert!(output.contains("function l $axle_fn0(l %p0)"));
+        assert!(output.contains("%v"));
+        assert!(output.contains("mul %v"));
+        assert!(output.contains("call $axle_print_int(l %v"));
+        assert!(output.contains("export function w $main()"));
+        assert!(output.contains("call $axle_fn1()"));
+    }
+
+    #[test]
+    fn emits_short_circuit_control_flow_and_phi_values() {
+        let output = emit_source(
+            "fn ready() -> bool { return true; }\
+             fn main() -> int { if (ready() && !false || false) { return 1; } else { return 0; } }",
+        )
+        .expect("source should emit QBE");
+
+        assert!(output.contains("jnz %v"));
+        assert!(output.contains("phi "));
+        assert!(output.contains("ceqw "));
+        assert!(output.contains("hlt"));
+    }
+
+    #[test]
+    fn emits_qbe_arithmetic_and_integer_comparison_mnemonics() {
+        let output = emit_source(
+            "fn main() -> int { if (1 < 2 && 2 != 3) { print(1 + 2 * 3); } return 0; }",
+        )
+        .expect("source should emit QBE");
+
+        assert!(output.contains("=w csltl "));
+        assert!(output.contains("=w cnel "));
+        assert!(output.contains("=l add "));
+        assert!(output.contains("=l mul "));
+    }
+
+    #[test]
+    fn emits_length_aware_utf8_strings_and_string_equality() {
+        let output = emit_source(
+            "fn main() -> int { let text = \"λAxle\"; print(text); print(text != \"different\"); if (text == \"λAxle\") { return 1; } else { return 0; } }",
+        )
+        .expect("source should emit QBE");
+
+        assert!(output.contains("b 206, b 187, b 65, b 120, b 108, b 101"));
+        assert!(output.contains("l 6"));
+        assert!(output.contains("call $axle_print_string(l "));
+        assert!(output.contains("call $axle_string_equal(l "));
+        assert!(output.contains("=w ceqw "));
+    }
+
+    #[test]
+    fn handles_signed_minimum_and_rejects_out_of_range_integer_literals() {
+        let output = emit_source("fn main() -> int { return -9223372036854775808; }")
+            .expect("minimum signed integer should emit");
+        assert!(output.contains("copy -9223372036854775808"));
+
+        let error = emit_source("fn main() -> int { return 9223372036854775808; }")
+            .expect_err("positive value is outside signed 64-bit range");
+        assert!(error.message.contains("outside the signed 64-bit range"));
+    }
+
+    #[test]
+    fn requires_a_c_compatible_main_signature() {
+        let error = emit_source("fn main(value: int) -> int { return value; }")
+            .expect_err("main is not compatible with the native entry point");
+        assert!(error.message.contains("fn main() -> int"));
+    }
+}

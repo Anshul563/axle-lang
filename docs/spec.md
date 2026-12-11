@@ -27,14 +27,15 @@ Comments start with `//` and continue to the end of the line.
 
 ## Basic type rules
 
-The `axle check` command verifies types before code generation is available.
+The `axle check` command verifies types before later compiler stages run.
 Bindings infer their type from the initializer. Locals are scoped to a block;
 nested blocks may shadow outer locals, but a block cannot declare the same
 local name twice.
 
 - `+`, `-`, `*`, `/`, and `%` operate on `int` values.
 - `<`, `<=`, `>`, and `>=` compare `int` values.
-- `==` and `!=` compare two values of the same type.
+- `==` and `!=` compare two values of the same type. String equality compares
+  their UTF-8 byte sequences.
 - `&&`, `||`, and `!` operate on `bool` values. `if` and `while` conditions
   must be `bool`.
 - Function arguments must match the declared parameter types and count.
