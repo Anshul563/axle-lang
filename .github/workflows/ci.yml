@@ -18,6 +18,13 @@ jobs:
         working-directory: axle-compiler
       - run: cargo test --workspace
         working-directory: axle-compiler
+      - name: Native build smoke test
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qbe
+          cargo run --quiet -p axle_cli --bin axle -- build ../examples/hello.axl -o /tmp/hello
+          test "$(/tmp/hello)" = "5"
+        working-directory: axle-compiler
 
   web:
     name: Documentation website

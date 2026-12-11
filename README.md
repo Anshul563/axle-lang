@@ -8,8 +8,8 @@ can be freed together after a response is sent.
 ## Status
 
 Axle is an early prototype. The lexer, parser, type checker, structured IR, and
-control-flow graph lowering are present. The CLI can emit QBE IL for 64-bit
-Linux (amd64 SysV), but does not invoke QBE or link an executable for you.
+control-flow graph lowering are present. The CLI can emit QBE IL and build
+native executables for 64-bit Linux (amd64 SysV).
 The language definition lives in [`docs/spec.md`](docs/spec.md).
 
 ## Repository layout
@@ -34,10 +34,14 @@ cargo run -p axle_cli --bin axle -- check ../examples/factorial.axl
 cargo run -p axle_cli --bin axle -- ir ../examples/hello.axl
 cargo run -p axle_cli --bin axle -- cfg ../examples/fizzbuzz.axl
 cargo run -p axle_cli --bin axle -- qbe ../examples/hello.axl > /tmp/hello.ssa
+cargo run -p axle_cli --bin axle -- build ../examples/hello.axl -o /tmp/hello
+/tmp/hello
 ```
 
-To produce and run a native binary, install QBE and a C compiler, then from
-`axle-compiler/` run:
+The build command requires QBE and a C compiler. Set `AXLE_QBE` to a custom
+QBE executable path or `CC` to a custom C compiler; it defaults to `qbe` and
+`cc`. Without `-o`, the executable is written beside the source file using the
+source filename stem.
 
 ```sh
 qbe -t amd64_sysv -o /tmp/hello.s /tmp/hello.ssa
