@@ -687,17 +687,8 @@ impl<'a> Checker<'a> {
             }
             StatementKind::Print { value } => {
                 let value_type = self.check_expression(value);
-                match value_type {
-                    Some(Type::Struct(_)) => {
-                        self.error(value.span, "cannot print a struct value".to_owned());
-                    }
-                    Some(Type::Array(_)) => {
-                        self.error(value.span, "cannot print an array value".to_owned());
-                    }
-                    Some(Type::Vector(_)) => {
-                        self.error(value.span, "cannot print a vector value".to_owned());
-                    }
-                    _ => {}
+                if let Some(Type::Vector(_)) = value_type {
+                    self.error(value.span, "cannot print a vector value".to_owned());
                 }
             }
             StatementKind::If {
@@ -2243,8 +2234,8 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unsupported_struct_operations() {
-        let errors = check_source(
+    fn accepts_printing_struct_values() {
+        check_source(
             "struct Point { x: int }
              fn main() -> int {
                  let p = Point { x: 1 };
@@ -2252,10 +2243,7 @@ mod tests {
                  return 0;
              }",
         )
-        .unwrap_err();
-        assert!(errors
-            .iter()
-            .any(|error| error.message.contains("cannot print a struct value")));
+        .expect("struct values should type-check as printable");
     }
 
     #[test]
@@ -2485,17 +2473,14 @@ mod tests {
         )
         .expect("arrays may contain structs");
 
-        let errors = check_source(
+        check_source(
             "fn main() -> int {
                 let a = [1, 2];
                 print(a);
                 return 0;
             }",
         )
-        .unwrap_err();
-        assert!(errors
-            .iter()
-            .any(|error| error.message.contains("cannot print an array value")));
+        .expect("array values should type-check as printable");
     }
 
     #[test]

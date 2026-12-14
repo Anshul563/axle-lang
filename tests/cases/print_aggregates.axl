@@ -1,0 +1,25 @@
+struct Inner {
+    value: int,
+    label: string,
+}
+
+struct Outer {
+    inner: Inner,
+    flags: [bool; 2],
+}
+
+fn render(outer: Outer) -> Outer {
+    print(outer);
+    return outer;
+}
+
+fn main() -> int {
+    let inner = Inner { value: 7, label: "axle" };
+    let outer = Outer { inner: inner, flags: [true, false] };
+    let points = [inner, inner];
+    print(outer);
+    print(points);
+    print([1, 2, 3]);
+    print(render(outer));
+    return 0;
+}

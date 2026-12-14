@@ -2214,11 +2214,9 @@ impl ModuleEmitter<'_> {
                         writeln!(output, "\tcall $axle_print_string(l {data}, l {length})")
                             .expect("writing to a String cannot fail");
                     }
-                    Type::Struct(_) => {
-                        return Err(self.error(instruction.span, "cannot print a struct value"));
-                    }
-                    Type::Array(_) => {
-                        return Err(self.error(instruction.span, "cannot print an array value"));
+                    Type::Struct(_) | Type::Array(_) => {
+                        self.emit_aggregate_print(instruction.span, *value, ty, output)?;
+                        self.emit_raw_text("\n", output);
                     }
                     Type::Vector(_) => {
                         return Err(self.error(instruction.span, "cannot print a vector value"));
@@ -2577,6 +2575,15 @@ impl ModuleEmitter<'_> {
             .ok_or_else(|| self.error(span, "invalid string literal span"))?
             .as_bytes()
             .to_vec();
+        let (bytes_name, header_name) = self.intern_bytes(&contents);
+        self.data_definitions.push(format!(
+            "data {header_name} = align 8 {{ l {bytes_name}, l {} }}\n",
+            contents.len()
+        ));
+        Ok(header_name)
+    }
+
+    fn intern_bytes(&mut self, contents: &[u8]) -> (String, String) {
         let id = self.next_string_id;
         self.next_string_id += 1;
         let scope = self
@@ -2584,12 +2591,11 @@ impl ModuleEmitter<'_> {
             .map_or_else(String::new, |module| format!("{module}_"));
         let bytes_name = format!("$axle_string_bytes_{scope}{id}");
         let header_name = format!("$axle_string_{scope}{id}");
-        let bytes = &contents;
         let mut byte_definition = format!("data {bytes_name} = align 1 {{\n");
-        if bytes.is_empty() {
+        if contents.is_empty() {
             byte_definition.push_str("\tb 0\n");
         } else {
-            let chunks = bytes.chunks(16);
+            let chunks = contents.chunks(16);
             let chunk_count = chunks.len();
             for (chunk_index, chunk) in chunks.enumerate() {
                 byte_definition.push('\t');
@@ -2607,11 +2613,7 @@ impl ModuleEmitter<'_> {
         }
         byte_definition.push_str("}\n");
         self.data_definitions.push(byte_definition);
-        self.data_definitions.push(format!(
-            "data {header_name} = align 8 {{ l {bytes_name}, l {} }}\n",
-            bytes.len()
-        ));
-        Ok(header_name)
+        (bytes_name, header_name)
     }
 
     fn emit_string_parts(
@@ -2636,6 +2638,114 @@ impl ModuleEmitter<'_> {
         writeln!(output, "\t{length} =l loadl {length_address}")
             .expect("writing to a String cannot fail");
         Ok((data, length))
+    }
+
+    fn emit_raw_text(&mut self, text: &str, output: &mut String) {
+        let (bytes_name, _) = self.intern_bytes(text.as_bytes());
+        writeln!(
+            output,
+            "\tcall $axle_print_string_raw(l {bytes_name}, l {})",
+            text.len()
+        )
+        .expect("writing to a String cannot fail");
+    }
+
+    fn emit_aggregate_print(
+        &mut self,
+        span: Span,
+        value: ValueId,
+        ty: Type,
+        output: &mut String,
+    ) -> Result<(), CodegenError> {
+        self.emit_aggregate_print_at(span, &format!("%v{}", value.0), ty, output)
+    }
+
+    fn emit_aggregate_print_at(
+        &mut self,
+        span: Span,
+        base: &str,
+        ty: Type,
+        output: &mut String,
+    ) -> Result<(), CodegenError> {
+        match ty {
+            Type::Struct(id) => {
+                let fields = self.struct_layout(id, span)?.fields.clone();
+                self.emit_raw_text("{", output);
+                for (index, field) in fields.iter().enumerate() {
+                    if index != 0 {
+                        self.emit_raw_text(",", output);
+                    }
+                    self.emit_raw_text(" ", output);
+                    let address = self.offset_address(base, field.offset, output);
+                    self.emit_slot_print(span, &address, field.ty, output)?;
+                }
+                if !fields.is_empty() {
+                    self.emit_raw_text(" ", output);
+                }
+                self.emit_raw_text("}", output);
+            }
+            Type::Array(id) => {
+                let array = *self.array_layout(id, span)?;
+                self.emit_raw_text("[", output);
+                for index in 0..array.length {
+                    if index != 0 {
+                        self.emit_raw_text(", ", output);
+                    }
+                    let address = self.offset_address(base, 8 * index as u64, output);
+                    self.emit_slot_print(span, &address, array.element, output)?;
+                }
+                self.emit_raw_text("]", output);
+            }
+            _ => {
+                return Err(self.error(span, "aggregate print requires a struct or array"));
+            }
+        }
+        Ok(())
+    }
+
+    fn emit_slot_print(
+        &mut self,
+        span: Span,
+        address: &str,
+        ty: Type,
+        output: &mut String,
+    ) -> Result<(), CodegenError> {
+        match ty {
+            Type::Int => {
+                let value = self.fresh_scratch();
+                writeln!(output, "\t{value} =l loadl {address}")
+                    .expect("writing to a String cannot fail");
+                writeln!(output, "\tcall $axle_print_int_raw(l {value})")
+                    .expect("writing to a String cannot fail");
+            }
+            Type::Bool => {
+                let value = self.fresh_scratch();
+                writeln!(output, "\t{value} =w loadw {address}")
+                    .expect("writing to a String cannot fail");
+                writeln!(output, "\tcall $axle_print_bool_raw(w {value})")
+                    .expect("writing to a String cannot fail");
+            }
+            Type::String => {
+                let value = self.fresh_scratch();
+                writeln!(output, "\t{value} =l loadl {address}")
+                    .expect("writing to a String cannot fail");
+                self.emit_raw_text("\"", output);
+                let (data, length) = self.emit_string_parts_at(&value, output)?;
+                writeln!(output, "\tcall $axle_print_string_raw(l {data}, l {length})")
+                    .expect("writing to a String cannot fail");
+                self.emit_raw_text("\"", output);
+            }
+            Type::Struct(_) | Type::Array(_) => {
+                let nested = self.fresh_scratch();
+                writeln!(output, "\t{nested} =l loadl {address}")
+                    .expect("writing to a String cannot fail");
+                self.emit_aggregate_print_at(span, &nested, ty, output)?;
+            }
+            _ => {
+                return Err(self.error(span, "cannot print this aggregate element"));
+            }
+        }
+        Ok(())
     }
 
     fn field_address(&mut self, base: ValueId, offset: u64, output: &mut String) -> String {
@@ -3293,5 +3403,25 @@ mod tests {
         assert!(output.contains("call $axle_string_equal"));
         assert!(output.contains("=w and"));
         assert!(output.contains("=w xor"));
+    }
+
+    #[test]
+    fn emits_struct_and_array_printing() {
+        let output = emit_source(
+            "struct Inner { value: int, label: string }
+             struct Outer { inner: Inner, flags: [bool; 2] }
+             fn main() -> int {
+                 let inner = Inner { value: 7, label: \"axle\" };
+                 let outer = Outer { inner: inner, flags: [true, false] };
+                 print(outer);
+                 print([1, 2, 3]);
+                 return 0;
+             }",
+        )
+        .expect("aggregate printing should emit QBE");
+
+        assert!(output.contains("call $axle_print_int_raw"));
+        assert!(output.contains("call $axle_print_bool_raw"));
+        assert!(output.contains("call $axle_print_string_raw"));
     }
 }

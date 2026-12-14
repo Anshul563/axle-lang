@@ -8,8 +8,8 @@ work.
 ## Phase 1 — Data model
 
 - **Structs**: nested flat and aggregate fields, field access, literals,
-  assignment, copy semantics, deep equality, and value parameters and returns
-  are done. Struct printing and arena-managed copies remain.
+  assignment, copy semantics, deep equality, printing, and value parameters and
+  returns are done. Arena-managed copies remain.
 - **Arrays**: fixed-size arrays, arrays of structs, arrays of fixed arrays,
   indexing, copy semantics, and value parameters and returns are done.
   Growable `vec<T>` values are backed by the runtime allocator.
@@ -84,14 +84,14 @@ pipeline stays sound:
 - Structs are values: assignment and `let` copy the fields.
 - Structs work as locals, field reads, field writes, parameters, and returns.
   Parameters and returns copy the record.
-- Struct printing is rejected with an explicit diagnostic. Struct equality is
-  supported for matching field types.
+- Struct printing renders `{ value, ... }` recursively, quoting string fields.
+  Struct equality is supported for matching field types.
 - Arrays have a fixed length and may contain `int`, `bool`, `string`, structs,
   or fixed arrays. Growable `vec<T>` values are runtime-backed.
 - Array values are copied on assignment, parameter passing, and return. Indexes
   are bounds-checked at runtime.
-- Array printing is rejected with an explicit diagnostic. Array equality is
-  supported for matching fixed array types.
+- Array printing renders `[value, ...]` recursively, quoting string elements.
+  Array equality is supported for matching fixed array types.
 - Strings support concatenation, `len`, single-byte indexing, and bounded
   `substring` copies. The builtin `len` also works on fixed-size arrays and
   growable vectors. Indexes are bounds-checked at runtime.

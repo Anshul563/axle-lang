@@ -191,8 +191,10 @@ local name twice.
   Negative indexes and ranges outside the string are runtime errors.
 - Struct and array values support deep `==` and `!=` comparisons when their types
   match. Struct fields and array elements are compared recursively within the
-  supported field and element types. Struct and array values cannot be printed
-  in this version.
+  supported field and element types. `print` also accepts structs and fixed
+  arrays: a struct prints as `{ value, ... }` and an array as `[value, ...]`,
+  recursively, with nested strings quoted. Each `print` statement ends with a
+  newline.
 - Structs and arrays are passed to functions by value: the callee receives its
   own copy, and mutations do not affect the caller. Returning a struct or array
   produces a fresh copy. Their storage is reclaimed together when the active

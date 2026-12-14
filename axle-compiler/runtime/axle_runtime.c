@@ -667,6 +667,21 @@ void axle_print_string(const unsigned char *data, uint64_t length) {
     fputc('\n', stdout);
 }
 
+/* Newline-free variants used to print aggregate fields and elements inline. */
+void axle_print_int_raw(int64_t value) {
+    printf("%" PRId64, value);
+}
+
+void axle_print_bool_raw(int32_t value) {
+    fputs(value ? "true" : "false", stdout);
+}
+
+void axle_print_string_raw(const unsigned char *data, uint64_t length) {
+    if (length != 0) {
+        fwrite(data, 1, (size_t)length, stdout);
+    }
+}
+
 int32_t axle_string_equal(
     const unsigned char *left,
     uint64_t left_length,

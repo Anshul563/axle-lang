@@ -13,7 +13,7 @@ supports `int`, `bool`, `string`, string operations, functions, control flow,
 nested structs and arrays, and namespaced multi-file modules with visibility
 rules. Local-path packages can be built with per-module QBE/assembly units and
 module initialization hooks. Structs and arrays can cross function boundaries
-by value. The optimizer folds constants, propagates constant locals, removes
+by value and print recursively. The optimizer folds constants, propagates constant locals, removes
 unreachable blocks and dead stores, and eliminates unused values. The CLI can
 build native executables for 64-bit Linux (amd64 SysV) and run the language
 test suite. The language definition lives in
