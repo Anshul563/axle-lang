@@ -14,8 +14,9 @@ work.
   indexing, copy semantics, and value parameters and returns are done.
   Growable `vec<T>` values are backed by the runtime allocator.
 - **Richer strings**: concatenation with `+`, `len`, byte indexing,
-  `substring(text, start, length)`, and `index_of(text, needle)` are done. A
-  full string builder API remains.
+  `substring(text, start, length)`, `index_of(text, needle)`, and an
+  arena-backed `StringBuilder` (`builder_new`, `builder_append`,
+  `builder_to_string`) are done.
 
 ## Phase 2 — Modularity
 
@@ -93,9 +94,9 @@ pipeline stays sound:
 - Array printing renders `[value, ...]` recursively, quoting string elements.
   Array equality is supported for matching fixed array types.
 - Strings support concatenation, `len`, single-byte indexing, bounded
-  `substring` copies, and `index_of` byte search. The builtin `len` also works
-  on fixed-size arrays and growable vectors. Indexes are bounds-checked at
-  runtime.
+  `substring` copies, `index_of` byte search, and an arena-backed
+  `StringBuilder`. The builtin `len` also works on fixed-size arrays and
+  growable vectors. Indexes are bounds-checked at runtime.
 
 ## Current constraints (Phase 2, packages)
 

@@ -252,6 +252,9 @@ pub enum ServiceBuiltin {
     HttpResponseStatus,
     HttpResponseBody,
     HttpResponseHeader,
+    BuilderNew,
+    BuilderAppend,
+    BuilderToString,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -653,6 +656,9 @@ fn lower_expression(expression: &Expr, type_info: &TypeInfo) -> Result<IrExpr, L
                     | Builtin::HttpResponseStatus
                     | Builtin::HttpResponseBody
                     | Builtin::HttpResponseHeader
+                    | Builtin::BuilderNew
+                    | Builtin::BuilderAppend
+                    | Builtin::BuilderToString
                 ))
             ) {
                 let builtin = match type_info.symbols.get(name) {
@@ -691,6 +697,9 @@ fn lower_expression(expression: &Expr, type_info: &TypeInfo) -> Result<IrExpr, L
                     Some(SymbolId::Builtin(Builtin::HttpResponseStatus)) => ServiceBuiltin::HttpResponseStatus,
                     Some(SymbolId::Builtin(Builtin::HttpResponseBody)) => ServiceBuiltin::HttpResponseBody,
                     Some(SymbolId::Builtin(Builtin::HttpResponseHeader)) => ServiceBuiltin::HttpResponseHeader,
+                    Some(SymbolId::Builtin(Builtin::BuilderNew)) => ServiceBuiltin::BuilderNew,
+                    Some(SymbolId::Builtin(Builtin::BuilderAppend)) => ServiceBuiltin::BuilderAppend,
+                    Some(SymbolId::Builtin(Builtin::BuilderToString)) => ServiceBuiltin::BuilderToString,
                     _ => unreachable!(),
                 };
                 let handler = if builtin == ServiceBuiltin::HttpRouterAdd {

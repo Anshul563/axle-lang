@@ -41,6 +41,7 @@ pub enum Type {
     HttpResponse,
     HttpRouter,
     HttpServer,
+    StringBuilder,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -96,6 +97,9 @@ pub enum Builtin {
     HttpResponseStatus,
     HttpResponseBody,
     HttpResponseHeader,
+    BuilderNew,
+    BuilderAppend,
+    BuilderToString,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,6 +171,7 @@ impl fmt::Display for Type {
             Self::HttpResponse => "HttpResponse",
             Self::HttpRouter => "HttpRouter",
             Self::HttpServer => "HttpServer",
+            Self::StringBuilder => "StringBuilder",
         };
         formatter.write_str(name)
     }
@@ -392,6 +397,7 @@ impl<'a> Checker<'a> {
                     "HttpResponse" => Some(Type::HttpResponse),
                     "HttpRouter" => Some(Type::HttpRouter),
                     "HttpServer" => Some(Type::HttpServer),
+                    "StringBuilder" => Some(Type::StringBuilder),
                     _ => None,
                 };
                 if let Some(ty) = builtin_type {
@@ -1084,6 +1090,9 @@ impl<'a> Checker<'a> {
                 "http_response_status" => Some(Builtin::HttpResponseStatus),
                 "http_response_body" => Some(Builtin::HttpResponseBody),
                 "http_response_header" => Some(Builtin::HttpResponseHeader),
+                "builder_new" => Some(Builtin::BuilderNew),
+                "builder_append" => Some(Builtin::BuilderAppend),
+                "builder_to_string" => Some(Builtin::BuilderToString),
                 _ => None,
             };
             if let Some(builtin) = builtin {
@@ -1248,6 +1257,21 @@ impl<'a> Checker<'a> {
                 self.require_arity(name, arguments, 1, "set_size")?;
                 self.require_expr_type(&arguments[0], Type::Set, "set");
                 Type::Int
+            }
+            Builtin::BuilderNew => {
+                self.require_arity(name, arguments, 0, "builder_new")?;
+                Type::StringBuilder
+            }
+            Builtin::BuilderAppend => {
+                self.require_arity(name, arguments, 2, "builder_append")?;
+                self.require_expr_type(&arguments[0], Type::StringBuilder, "string builder");
+                self.require_expr_type(&arguments[1], Type::String, "appended text");
+                Type::StringBuilder
+            }
+            Builtin::BuilderToString => {
+                self.require_arity(name, arguments, 1, "builder_to_string")?;
+                self.require_expr_type(&arguments[0], Type::StringBuilder, "string builder");
+                Type::String
             }
             Builtin::HttpRequestMethod | Builtin::HttpRequestPath
             | Builtin::HttpRequestBody => {
@@ -1892,7 +1916,7 @@ impl<'a> Checker<'a> {
             Type::Int | Type::Bool | Type::String
             | Type::Json | Type::Map | Type::Set
             | Type::HttpRequest | Type::HttpResponse
-            | Type::HttpRouter | Type::HttpServer => true,
+            | Type::HttpRouter | Type::HttpServer | Type::StringBuilder => true,
         }
     }
 
@@ -2553,6 +2577,37 @@ mod tests {
         assert!(errors
             .iter()
             .any(|error| error.message.contains("index_of needle must be string")));
+    }
+
+    #[test]
+    fn checks_string_builder_builtins() {
+        check_source(
+            "fn main() -> int {
+                 let builder = builder_new();
+                 builder_append(builder, \"Axle\");
+                 print(builder_to_string(builder));
+                 return 0;
+             }",
+        )
+        .expect("string builder builtins should type-check");
+
+        let errors = check_source(
+            "fn main() -> int {
+                 let builder = builder_new();
+                 builder_append(builder, 1);
+                 return 0;
+             }",
+        )
+        .unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|error| error.message.contains("appended text must be string")));
+
+        let errors = check_source("fn main() -> int { return builder_to_string(\"text\"); }")
+            .unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|error| error.message.contains("string builder must be StringBuilder")));
     }
 
     #[test]

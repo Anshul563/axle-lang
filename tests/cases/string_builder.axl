@@ -1,0 +1,21 @@
+fn append_twice(builder: StringBuilder) -> StringBuilder {
+    return builder_append(builder_append(builder, "b"), "c");
+}
+
+fn main() -> int {
+    let text = builder_new();
+    builder_append(text, "Hello");
+    builder_append(text, ", ");
+    builder_append(text, "world");
+    print(builder_to_string(text));
+
+    print(builder_to_string(append_twice(builder_new())));
+    print(builder_to_string(builder_new()));
+
+    let unicode = builder_new();
+    builder_append(unicode, "λ");
+    builder_append(unicode, "Axle");
+    print(builder_to_string(unicode));
+    print(len(builder_to_string(unicode)));
+    return 0;
+}

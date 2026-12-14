@@ -6,6 +6,21 @@ it is not a Unicode code-point operation. `substring(text, start, length)`
 copies a bounded string segment, and `index_of(text, needle)` reports the byte
 offset of the first occurrence (`-1` when absent).
 
+For text assembled from many pieces, use an arena-backed builder:
+
+```axl
+fn main() -> int {
+    let builder = builder_new();
+    builder_append(builder, "Hello");
+    builder_append(builder, ", world");
+    print(builder_to_string(builder));
+    return 0;
+}
+```
+
+`builder_append` returns the same builder so calls can chain, and
+`builder_to_string` copies the accumulated bytes into a new string.
+
 Create a growable vector with one or more values of the same type:
 
 ```axl

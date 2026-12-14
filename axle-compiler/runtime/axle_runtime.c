@@ -222,6 +222,57 @@ int64_t axle_map_size_builtin(void *map) {
     return (int64_t)axle_map_size((const axle_map *)map);
 }
 
+typedef struct axle_builder {
+    unsigned char *data;
+    uint64_t length;
+    uint64_t capacity;
+} axle_builder;
+
+void *axle_builder_new_builtin(void) {
+    axle_builder *builder = axle_alloc(sizeof(axle_builder));
+    builder->data = NULL;
+    builder->length = 0;
+    builder->capacity = 0;
+    return builder;
+}
+
+void *axle_builder_append_builtin(void *handle, axle_string *text) {
+    axle_builder *builder = (axle_builder *)handle;
+    uint64_t length = axle_string_length(text);
+    if (length == 0) {
+        return builder;
+    }
+    if (builder->length > UINT64_MAX - length) {
+        axle_runtime_fatal("string builder length overflow");
+    }
+    uint64_t required = builder->length + length;
+    if (required > builder->capacity) {
+        uint64_t capacity = builder->capacity == 0 ? 32 : builder->capacity;
+        while (capacity < required) {
+            if (capacity > UINT64_MAX / 2) {
+                capacity = required;
+                break;
+            }
+            capacity *= 2;
+        }
+        builder->data = axle_realloc(builder->data, builder->capacity, capacity);
+        builder->capacity = capacity;
+    }
+    memcpy(builder->data + builder->length, axle_string_data(text),
+           (size_t)length);
+    builder->length = required;
+    return builder;
+}
+
+axle_string *axle_builder_to_string_builtin(void *handle) {
+    axle_builder *builder = (axle_builder *)handle;
+    axle_string *result = axle_alloc_string(builder->length);
+    if (builder->length != 0) {
+        memcpy(result->data, builder->data, (size_t)builder->length);
+    }
+    return result;
+}
+
 void *axle_set_new_builtin(void) { return axle_set_new(); }
 int32_t axle_set_add_builtin(void *set, axle_string *key) {
     return axle_set_add((axle_set *)set, axle_string_data(key)) ? 1 : 0;

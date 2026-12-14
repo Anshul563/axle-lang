@@ -192,6 +192,11 @@ local name twice.
 - `index_of(text, needle)` returns the byte offset of the first occurrence of
   `needle` inside `text`, or `-1` when it is absent. An empty needle matches at
   offset 0. The search is byte-based, like string indexing.
+- `builder_new()` creates a `StringBuilder`. `builder_append(builder, text)`
+  appends bytes and returns the same builder so calls can chain.
+  `builder_to_string(builder)` copies the accumulated bytes into a new string.
+  Builder storage is allocated from the active arena, and assigning a builder
+  copies its handle.
 - Struct and array values support deep `==` and `!=` comparisons when their types
   match. Struct fields and array elements are compared recursively within the
   supported field and element types. `print` also accepts structs and fixed

@@ -806,7 +806,7 @@ impl ModuleEmitter<'_> {
             Type::Vector(_) => 8,
             Type::Task(_) | Type::Json | Type::Map | Type::Set
             | Type::HttpRequest | Type::HttpResponse
-            | Type::HttpRouter | Type::HttpServer => 8,
+            | Type::HttpRouter | Type::HttpServer | Type::StringBuilder => 8,
             Type::Int | Type::String | Type::Bool => 8,
         };
 
@@ -914,7 +914,7 @@ impl ModuleEmitter<'_> {
                 Type::Int | Type::String | Type::Vector(_) | Type::Task(_)
                 | Type::Json | Type::Map | Type::Set
                 | Type::HttpRequest | Type::HttpResponse
-                | Type::HttpRouter | Type::HttpServer => 8,
+                | Type::HttpRouter | Type::HttpServer | Type::StringBuilder => 8,
                 Type::Struct(id) => self.struct_layout(id, local.name)?.size,
                 Type::Array(id) => self.array_layout(id, local.name)?.size,
             };
@@ -1334,7 +1334,7 @@ impl ModuleEmitter<'_> {
                 Type::Int | Type::String | Type::Vector(_) | Type::Task(_)
                 | Type::Json | Type::Map | Type::Set
                 | Type::HttpRequest | Type::HttpResponse
-                | Type::HttpRouter | Type::HttpServer => ("alloc8", 8),
+                | Type::HttpRouter | Type::HttpServer | Type::StringBuilder => ("alloc8", 8),
                 Type::Struct(id) => {
                     let size = self.struct_layout(id, local.name)?.size;
                     writeln!(
@@ -1947,7 +1947,8 @@ impl ModuleEmitter<'_> {
                         | Type::HttpRequest
                         | Type::HttpResponse
                         | Type::HttpRouter
-                        | Type::HttpServer => writeln!(output, "\tstorel %v{}, {slot}", value.0),
+                        | Type::HttpServer
+                        | Type::StringBuilder => writeln!(output, "\tstorel %v{}, {slot}", value.0),
                     }
                     .expect("writing to a String cannot fail");
                     writeln!(output, "\tcall $axle_vec_push(l %v{}, l {slot})", result.0)
@@ -1988,7 +1989,8 @@ impl ModuleEmitter<'_> {
                     | Type::HttpRequest
                     | Type::HttpResponse
                     | Type::HttpRouter
-                    | Type::HttpServer => writeln!(output, "\tstorel %v{}, {slot}", value.0),
+                    | Type::HttpServer
+                    | Type::StringBuilder => writeln!(output, "\tstorel %v{}, {slot}", value.0),
                 }
                 .expect("writing to a String cannot fail");
                 writeln!(output, "\tcall $axle_vec_push(l %v{}, l {slot})", vector.0)
@@ -2122,6 +2124,9 @@ impl ModuleEmitter<'_> {
                     ServiceBuiltin::HttpResponseStatus => "$axle_http_response_status_builtin",
                     ServiceBuiltin::HttpResponseBody => "$axle_http_response_body_builtin",
                     ServiceBuiltin::HttpResponseHeader => "$axle_http_response_header_builtin",
+                    ServiceBuiltin::BuilderNew => "$axle_builder_new_builtin",
+                    ServiceBuiltin::BuilderAppend => "$axle_builder_append_builtin",
+                    ServiceBuiltin::BuilderToString => "$axle_builder_to_string_builtin",
                 };
                 write!(
                     output,
@@ -2251,7 +2256,8 @@ impl ModuleEmitter<'_> {
                     | Type::HttpRequest
                     | Type::HttpResponse
                     | Type::HttpRouter
-                    | Type::HttpServer => {
+                    | Type::HttpServer
+                    | Type::StringBuilder => {
                         return Err(self.error(instruction.span, "cannot print a service value"));
                     }
                 }
@@ -3111,7 +3117,7 @@ fn qbe_type(ty: Type) -> &'static str {
         Type::Int | Type::String | Type::Struct(_) | Type::Array(_) | Type::Vector(_) | Type::Task(_)
         | Type::Json | Type::Map | Type::Set
         | Type::HttpRequest | Type::HttpResponse
-        | Type::HttpRouter | Type::HttpServer => "l",
+        | Type::HttpRouter | Type::HttpServer | Type::StringBuilder => "l",
         Type::Bool => "w",
     }
 }
@@ -3121,7 +3127,7 @@ fn load_instruction(ty: Type) -> &'static str {
         Type::Int | Type::String | Type::Struct(_) | Type::Array(_) | Type::Vector(_) | Type::Task(_)
         | Type::Json | Type::Map | Type::Set
         | Type::HttpRequest | Type::HttpResponse
-        | Type::HttpRouter | Type::HttpServer => "loadl",
+        | Type::HttpRouter | Type::HttpServer | Type::StringBuilder => "loadl",
         Type::Bool => "loadw",
     }
 }
@@ -3131,7 +3137,7 @@ fn store_instruction(ty: Type) -> &'static str {
         Type::Int | Type::String | Type::Struct(_) | Type::Array(_) | Type::Vector(_) | Type::Task(_)
         | Type::Json | Type::Map | Type::Set
         | Type::HttpRequest | Type::HttpResponse
-        | Type::HttpRouter | Type::HttpServer => "storel",
+        | Type::HttpRouter | Type::HttpServer | Type::StringBuilder => "storel",
         Type::Bool => "storew",
     }
 }
@@ -3426,6 +3432,23 @@ mod tests {
         assert!(output.contains("call $axle_string_equal"));
         assert!(output.contains("=w and"));
         assert!(output.contains("=w xor"));
+    }
+
+    #[test]
+    fn emits_string_builder_calls() {
+        let output = emit_source(
+            "fn main() -> int {
+                 let builder = builder_new();
+                 builder_append(builder, \"Axle\");
+                 print(builder_to_string(builder));
+                 return 0;
+             }",
+        )
+        .expect("string builder should emit QBE");
+
+        assert!(output.contains("call $axle_builder_new_builtin"));
+        assert!(output.contains("call $axle_builder_append_builtin"));
+        assert!(output.contains("call $axle_builder_to_string_builtin"));
     }
 
     #[test]
