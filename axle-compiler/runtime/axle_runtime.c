@@ -728,3 +728,24 @@ unsigned char *axle_string_substring(
     }
     return (unsigned char *)result;
 }
+
+int64_t axle_string_index_of(
+    const unsigned char *data,
+    uint64_t text_length,
+    const unsigned char *needle,
+    uint64_t needle_length
+) {
+    if (needle_length == 0) {
+        return 0;
+    }
+    if (needle_length > text_length) {
+        return -1;
+    }
+    uint64_t last = text_length - needle_length;
+    for (uint64_t index = 0; index <= last; index++) {
+        if (memcmp(data + index, needle, (size_t)needle_length) == 0) {
+            return (int64_t)index;
+        }
+    }
+    return -1;
+}

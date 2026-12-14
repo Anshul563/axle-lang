@@ -214,6 +214,7 @@ fn fold_instruction(
         | InstructionKind::LoadIndex { .. }
         | InstructionKind::Length { .. }
         | InstructionKind::Substring { .. }
+        | InstructionKind::IndexOf { .. }
         | InstructionKind::VectorLiteral { .. }
         | InstructionKind::Push { .. }
         | InstructionKind::Pop { .. }
@@ -638,6 +639,7 @@ fn eliminate_dead_values(function: &mut CfgFunction, stats: &mut OptimizeStats) 
                     | InstructionKind::LoadIndex { result, .. }
                     | InstructionKind::Length { result, .. }
                     | InstructionKind::Substring { result, .. }
+                    | InstructionKind::IndexOf { result, .. }
                     | InstructionKind::VectorLiteral { result, .. }
                     | InstructionKind::Pop { result, .. } => Some(*result),
                     InstructionKind::StoreLocal { .. }
@@ -719,6 +721,10 @@ fn collect_used_values(function: &CfgFunction) -> HashSet<ValueId> {
                     used.insert(*text);
                     used.insert(*start);
                     used.insert(*length);
+                }
+                InstructionKind::IndexOf { text, needle, .. } => {
+                    used.insert(*text);
+                    used.insert(*needle);
                 }
                 InstructionKind::VectorLiteral { elements, .. } => {
                     used.extend(elements.iter().copied());
@@ -998,6 +1004,10 @@ fn apply_renames(
                     *text = resolve_value(*text, renames)?;
                     *start = resolve_value(*start, renames)?;
                     *length = resolve_value(*length, renames)?;
+                }
+                InstructionKind::IndexOf { text, needle, .. } => {
+                    *text = resolve_value(*text, renames)?;
+                    *needle = resolve_value(*needle, renames)?;
                 }
                 InstructionKind::VectorLiteral { elements, .. } => {
                     for element in elements {

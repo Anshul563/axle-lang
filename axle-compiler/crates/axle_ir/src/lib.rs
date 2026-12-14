@@ -160,6 +160,10 @@ pub enum IrExprKind {
         start: Box<IrExpr>,
         length: Box<IrExpr>,
     },
+    IndexOf {
+        text: Box<IrExpr>,
+        needle: Box<IrExpr>,
+    },
     VectorLiteral {
         vector_id: VectorId,
         elements: Vec<IrExpr>,
@@ -524,6 +528,20 @@ fn lower_expression(expression: &Expr, type_info: &TypeInfo) -> Result<IrExpr, L
                     text: Box::new(lower_expression(&arguments[0], type_info)?),
                     start: Box::new(lower_expression(&arguments[1], type_info)?),
                     length: Box::new(lower_expression(&arguments[2], type_info)?),
+                }
+            } else if matches!(
+                type_info.symbols.get(name),
+                Some(SymbolId::Builtin(Builtin::IndexOf))
+            ) {
+                if arguments.len() != 2 {
+                    return Err(LowerError {
+                        span: *name,
+                        message: "builtin `index_of` must have exactly 2 arguments",
+                    });
+                }
+                IrExprKind::IndexOf {
+                    text: Box::new(lower_expression(&arguments[0], type_info)?),
+                    needle: Box::new(lower_expression(&arguments[1], type_info)?),
                 }
             } else if matches!(
                 type_info.symbols.get(name),

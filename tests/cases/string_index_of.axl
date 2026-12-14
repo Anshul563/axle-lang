@@ -1,0 +1,14 @@
+fn main() -> int {
+    print(index_of("banana", "na"));
+    print(index_of("banana", "zz"));
+    print(index_of("banana", ""));
+    print(index_of("", "a"));
+    print(index_of("Axle", "Axle"));
+    print(index_of("λAxle", "Axle"));
+
+    let text = "hello world";
+    if (index_of(text, "world") == 6) {
+        print("found");
+    }
+    return 0;
+}

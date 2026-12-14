@@ -54,6 +54,7 @@ pub struct LocalId(pub usize);
 pub enum Builtin {
     Length,
     Substring,
+    IndexOf,
     Vector,
     Push,
     Pop,
@@ -1010,6 +1011,9 @@ impl<'a> Checker<'a> {
         if !external && function_name == "substring" && !self.functions.contains_key(&local_name) {
             return self.check_substring_builtin(name, arguments);
         }
+        if !external && function_name == "index_of" && !self.functions.contains_key(&local_name) {
+            return self.check_index_of_builtin(name, arguments);
+        }
         if !external && function_name == "vec" && !self.functions.contains_key(&local_name) {
             return self.check_vector_builtin(name, arguments);
         }
@@ -1501,6 +1505,44 @@ impl<'a> Checker<'a> {
                 .symbols
                 .insert(name, SymbolId::Builtin(Builtin::Substring));
             Some(Type::String)
+        } else {
+            None
+        }
+    }
+
+    fn check_index_of_builtin(&mut self, name: Span, arguments: &[Expr]) -> Option<Type> {
+        if arguments.len() != 2 {
+            for argument in arguments {
+                self.check_expression(argument);
+            }
+            self.error(
+                name,
+                format!(
+                    "builtin `index_of` expects 2 arguments, found {}",
+                    arguments.len()
+                ),
+            );
+            return None;
+        }
+
+        let text_type = self.check_expression(&arguments[0]);
+        let needle_type = self.check_expression(&arguments[1]);
+        if text_type != Some(Type::String) {
+            self.require_type(text_type, Type::String, arguments[0].span, "index_of text");
+        }
+        if needle_type != Some(Type::String) {
+            self.require_type(
+                needle_type,
+                Type::String,
+                arguments[1].span,
+                "index_of needle",
+            );
+        }
+        if text_type == Some(Type::String) && needle_type == Some(Type::String) {
+            self.type_info
+                .symbols
+                .insert(name, SymbolId::Builtin(Builtin::IndexOf));
+            Some(Type::Int)
         } else {
             None
         }
@@ -2496,6 +2538,21 @@ mod tests {
         assert!(errors
             .iter()
             .any(|error| error.message.contains("substring start must be int")));
+    }
+
+    #[test]
+    fn checks_index_of_builtin() {
+        check_source(
+            "fn main() -> int { print(index_of(\"banana\", \"na\")); return 0; }",
+        )
+        .expect("index_of should type-check");
+
+        let errors =
+            check_source("fn main() -> int { print(index_of(\"banana\", 1)); return 0; }")
+                .unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|error| error.message.contains("index_of needle must be string")));
     }
 
     #[test]

@@ -189,6 +189,9 @@ local name twice.
   precedence over the builtin.
 - `substring(text, start, length)` creates a bounded copy of a string segment.
   Negative indexes and ranges outside the string are runtime errors.
+- `index_of(text, needle)` returns the byte offset of the first occurrence of
+  `needle` inside `text`, or `-1` when it is absent. An empty needle matches at
+  offset 0. The search is byte-based, like string indexing.
 - Struct and array values support deep `==` and `!=` comparisons when their types
   match. Struct fields and array elements are compared recursively within the
   supported field and element types. `print` also accepts structs and fixed

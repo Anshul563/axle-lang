@@ -1894,6 +1894,27 @@ impl ModuleEmitter<'_> {
                 )
                 .expect("writing to a String cannot fail");
             }
+            InstructionKind::IndexOf {
+                result,
+                text,
+                needle,
+            } => {
+                let text_type = *value_types.get(text).ok_or_else(|| {
+                    self.error(instruction.span, "index_of text has no value definition")
+                })?;
+                if text_type != Type::String {
+                    return Err(self.error(instruction.span, "index_of text must be a string"));
+                }
+                self.require_value_type(value_types, *needle, Type::String, instruction.span)?;
+                let (text_data, text_length) = self.emit_string_parts(*text, output)?;
+                let (needle_data, needle_length) = self.emit_string_parts(*needle, output)?;
+                writeln!(
+                    output,
+                    "\t%v{} =l call $axle_string_index_of(l {text_data}, l {text_length}, l {needle_data}, l {needle_length})",
+                    result.0
+                )
+                .expect("writing to a String cannot fail");
+            }
             InstructionKind::VectorLiteral {
                 result,
                 vector_id,
@@ -2965,6 +2986,7 @@ fn collect_value_types(function: &CfgFunction) -> Result<HashMap<ValueId, Type>,
                 | InstructionKind::LoadIndex { result, ty, .. } => Some((*result, *ty)),
                 InstructionKind::Length { result, .. } => Some((*result, Type::Int)),
                 InstructionKind::Substring { result, .. } => Some((*result, Type::String)),
+                InstructionKind::IndexOf { result, .. } => Some((*result, Type::Int)),
                 InstructionKind::VectorLiteral {
                     result, vector_id, ..
                 } => Some((*result, Type::Vector(*vector_id))),
@@ -3070,6 +3092,7 @@ fn instruction_result(kind: &InstructionKind) -> Option<ValueId> {
         | InstructionKind::LoadIndex { result, .. }
         | InstructionKind::Length { result, .. }
         | InstructionKind::Substring { result, .. }
+        | InstructionKind::IndexOf { result, .. }
         | InstructionKind::VectorLiteral { result, .. }
         | InstructionKind::Push { result, .. }
         | InstructionKind::Pop { result, .. }
@@ -3403,6 +3426,19 @@ mod tests {
         assert!(output.contains("call $axle_string_equal"));
         assert!(output.contains("=w and"));
         assert!(output.contains("=w xor"));
+    }
+
+    #[test]
+    fn emits_string_index_of_call() {
+        let output = emit_source(
+            "fn main() -> int {
+                 print(index_of(\"banana\", \"na\"));
+                 return 0;
+             }",
+        )
+        .expect("index_of should emit QBE");
+
+        assert!(output.contains("call $axle_string_index_of"));
     }
 
     #[test]

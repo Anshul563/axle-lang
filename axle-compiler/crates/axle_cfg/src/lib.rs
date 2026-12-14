@@ -175,6 +175,11 @@ pub enum InstructionKind {
         start: ValueId,
         length: ValueId,
     },
+    IndexOf {
+        result: ValueId,
+        text: ValueId,
+        needle: ValueId,
+    },
     VectorLiteral {
         result: ValueId,
         vector_id: VectorId,
@@ -856,6 +861,20 @@ impl FunctionBuilder {
                         text,
                         start,
                         length,
+                    },
+                    expression.span,
+                )?;
+                Ok(result)
+            }
+            IrExprKind::IndexOf { text, needle } => {
+                let text = self.lower_expression(text)?;
+                let needle = self.lower_expression(needle)?;
+                let result = self.fresh_value();
+                self.emit(
+                    InstructionKind::IndexOf {
+                        result,
+                        text,
+                        needle,
                     },
                     expression.span,
                 )?;

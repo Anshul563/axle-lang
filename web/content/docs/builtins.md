@@ -3,7 +3,8 @@
 The `len(value)` builtin returns the byte length of a string or the element
 count of an array or vector. String indexing reads one UTF-8 byte as an `int`;
 it is not a Unicode code-point operation. `substring(text, start, length)`
-copies a bounded string segment.
+copies a bounded string segment, and `index_of(text, needle)` reports the byte
+offset of the first occurrence (`-1` when absent).
 
 Create a growable vector with one or more values of the same type:
 

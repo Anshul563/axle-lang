@@ -13,9 +13,9 @@ work.
 - **Arrays**: fixed-size arrays, arrays of structs, arrays of fixed arrays,
   indexing, copy semantics, and value parameters and returns are done.
   Growable `vec<T>` values are backed by the runtime allocator.
-- **Richer strings**: concatenation with `+`, `len`, byte indexing, and
-  `substring(text, start, length)` are done. Substring search and a full string
-  builder API remain.
+- **Richer strings**: concatenation with `+`, `len`, byte indexing,
+  `substring(text, start, length)`, and `index_of(text, needle)` are done. A
+  full string builder API remains.
 
 ## Phase 2 — Modularity
 
@@ -92,9 +92,10 @@ pipeline stays sound:
   are bounds-checked at runtime.
 - Array printing renders `[value, ...]` recursively, quoting string elements.
   Array equality is supported for matching fixed array types.
-- Strings support concatenation, `len`, single-byte indexing, and bounded
-  `substring` copies. The builtin `len` also works on fixed-size arrays and
-  growable vectors. Indexes are bounds-checked at runtime.
+- Strings support concatenation, `len`, single-byte indexing, bounded
+  `substring` copies, and `index_of` byte search. The builtin `len` also works
+  on fixed-size arrays and growable vectors. Indexes are bounds-checked at
+  runtime.
 
 ## Current constraints (Phase 2, packages)
 
