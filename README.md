@@ -41,6 +41,7 @@ cargo check
 cargo test
 cargo run -p axle_cli --bin axle -- --version
 cargo run -p axle_cli --bin axle -- parse ../examples/hello.axl
+cargo run -p axle_cli --bin axle -- lex ../examples/hello.axl
 cargo run -p axle_cli --bin axle -- check ../examples/factorial.axl
 cargo run -p axle_cli --bin axle -- ir ../examples/hello.axl
 cargo run -p axle_cli --bin axle -- cfg ../examples/fizzbuzz.axl

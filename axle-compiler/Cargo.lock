@@ -18,6 +18,7 @@ dependencies = [
  "axle_cfg",
  "axle_codegen",
  "axle_ir",
+ "axle_lexer",
  "axle_opt",
  "axle_parser",
  "axle_types",

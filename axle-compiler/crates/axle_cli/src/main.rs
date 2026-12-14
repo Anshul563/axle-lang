@@ -27,6 +27,7 @@ fn main() -> ExitCode {
         [_, command] if command == "init" => init_package("."),
         [_, command, path] if command == "init" => init_package(path),
         [_, command, path] if command == "parse" => parse_file(path),
+        [_, command, path] if command == "lex" || command == "tokens" => lex_file(path),
         [_, command, path] if command == "check" => check_file(path),
         [_, command, path] if command == "ir" => ir_file(path),
         [_, command, path] if command == "cfg" => cfg_file(path),
@@ -72,6 +73,7 @@ fn print_usage() {
          Commands:\n\
          \x20 --version                 Print the compiler version\n\
          \x20 parse <path>              Parse a file or package directory\n\
+         \x20 lex <path>                Print the token stream for a source file\n\
          \x20 check <path>              Type-check a file or package\n\
          \x20 ir <path>                 Print the typed IR\n\
          \x20 cfg <path>                Print the unoptimized CFG\n\
@@ -479,6 +481,51 @@ fn parse_file(path: &str) -> ExitCode {
         }
         Err(status) => status,
     }
+}
+
+fn lex_file(path: &str) -> ExitCode {
+    let source = match fs::read_to_string(path) {
+        Ok(source) => source,
+        Err(error) => {
+            eprintln!("axle: could not read {path}: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let tokens = axle_lexer::lex(&source);
+    print!("{}", render_tokens(&source, &tokens));
+
+    match tokens.iter().find(|token| is_lexical_error(token.kind)) {
+        Some(token) => {
+            eprintln!(
+                "axle: {path}:{}:{}: lexical error: {:?}",
+                token.line, token.column, token.kind
+            );
+            ExitCode::FAILURE
+        }
+        None => ExitCode::SUCCESS,
+    }
+}
+
+fn render_tokens(source: &str, tokens: &[axle_lexer::Token]) -> String {
+    let mut output = String::new();
+    for token in tokens {
+        output.push_str(&format!(
+            "{}:{}\t{:?}\t{}\n",
+            token.line,
+            token.column,
+            token.kind,
+            token.text(source).escape_default()
+        ));
+    }
+    output
+}
+
+fn is_lexical_error(kind: axle_lexer::TokenKind) -> bool {
+    matches!(
+        kind,
+        axle_lexer::TokenKind::UnknownCharacter | axle_lexer::TokenKind::UnterminatedString
+    )
 }
 
 fn check_file(path: &str) -> ExitCode {
@@ -1684,6 +1731,38 @@ mod tests {
         assert!(AXLE_RUNTIME_C.contains("axle_arena_reset"));
         assert!(AXLE_RUNTIME_H.contains("axle_arena_enter"));
         assert!(AXLE_RUNTIME_H.contains("axle_realloc"));
+    }
+
+    #[test]
+    fn renders_tokens_with_one_based_positions() {
+        let source = "fn main() -> int { return 42; }";
+        let tokens = axle_lexer::lex(source);
+        let expected = [
+            "1:1\tFn\tfn",
+            "1:4\tIdentifier\tmain",
+            "1:8\tLeftParen\t(",
+            "1:9\tRightParen\t)",
+            "1:11\tArrow\t->",
+            "1:14\tInt\tint",
+            "1:18\tLeftBrace\t{",
+            "1:20\tReturn\treturn",
+            "1:27\tIntLiteral\t42",
+            "1:29\tSemicolon\t;",
+            "1:31\tRightBrace\t}",
+            "1:32\tEof\t",
+        ]
+        .join("\n")
+            + "\n";
+
+        assert_eq!(render_tokens(source, &tokens), expected);
+    }
+
+    #[test]
+    fn flags_unknown_characters_and_unterminated_strings() {
+        let tokens = axle_lexer::lex("let x = @; let s = \"oops;");
+        assert!(tokens.iter().any(|token| is_lexical_error(token.kind)));
+        assert!(is_lexical_error(axle_lexer::TokenKind::UnterminatedString));
+        assert!(!is_lexical_error(axle_lexer::TokenKind::Identifier));
     }
 
     #[test]

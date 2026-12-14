@@ -19,10 +19,9 @@ modules, and printing.
   contain `int`, `bool`, `string`, structs, or fixed arrays. Struct values are
   copied on assignment and can be read and written field by field.
 - An array has a fixed length and a spelled type: `[int; 3]` is an array of
-  three `int` values. Elements may be `int`, `bool`, or `string`; arrays of
-  arrays and arrays of structs are not supported in this version. Array values
-  are copied on assignment, and indexing is bounds-checked at runtime. Arrays
-  may contain structs or fixed arrays.
+  three `int` values. Elements may be `int`, `bool`, `string`, a struct, or
+  another fixed array. Array values are copied on assignment, and indexing is
+  bounds-checked at runtime.
 - A growable vector has the type `vec<T>` and is created by `vec(value, ...)`.
   `push(vector, value)` appends a value, `pop(vector)` removes and returns the
   final value, and `len(vector)` returns the element count. Vector indexing is
@@ -154,6 +153,7 @@ HTTP/1.1 server. The fourth route argument is a named function with signature
 ## Ecosystem commands
 
 `axle init [path]` creates a package manifest and entry point.
+`axle lex <path>` prints the token stream with line and column positions.
 `axle lock [path]` writes `axle.lock` with deterministic local dependency hashes.
 `axle fmt <path>` formats an Axle source file.
 `axle lsp` runs the JSON-RPC language server over standard I/O.

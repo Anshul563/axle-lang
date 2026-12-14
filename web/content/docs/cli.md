@@ -7,6 +7,7 @@ file, package directory, or `axle.toml` where supported.
 |---|---|
 | `axle --version` | Print the compiler version |
 | `axle parse <path>` | Parse a file or package |
+| `axle lex <path>` | Print the token stream with line and column positions |
 | `axle check <path>` | Parse and type-check without native code generation |
 | `axle build <path> [-o output]` | Build and link a native executable |
 | `axle debug-build <path> [-o output]` | Build a source-debuggable scalar executable |
