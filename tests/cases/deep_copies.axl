@@ -1,0 +1,54 @@
+struct Inner {
+    value: int,
+}
+
+struct Outer {
+    inner: Inner,
+    values: [int; 2],
+}
+
+fn main() -> int {
+    let inner = Inner { value: 1 };
+    let outer = Outer { inner: inner, values: [10, 20] };
+    inner.value = 5;
+    print(outer.inner.value);
+    print(outer.values[0]);
+
+    let replacement = Inner { value: 9 };
+    outer.inner = replacement;
+    replacement.value = 7;
+    print(outer.inner.value);
+
+    let cells = [Inner { value: 1 }, Inner { value: 2 }];
+    cells[0] = replacement;
+    replacement.value = 3;
+    print(cells[0].value);
+    print(cells[1].value);
+
+    let row = [1, 2];
+    let grid = [row, row];
+    row[0] = 99;
+    print(grid[0][0]);
+    print(grid[1][0]);
+
+    grid[0] = row;
+    row[1] = 42;
+    print(grid[0][1]);
+
+    let values = [3, 4];
+    let boxed = Outer { inner: inner, values: values };
+    values[0] = 88;
+    print(boxed.values[0]);
+
+    let points = [inner, inner];
+    inner.value = 8;
+    print(points[0].value);
+
+    let vector = vec(inner, inner);
+    inner.value = 9;
+    print(vector[0].value);
+    push(vector, inner);
+    inner.value = 10;
+    print(vector[2].value);
+    return 0;
+}

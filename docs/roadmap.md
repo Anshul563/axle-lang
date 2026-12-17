@@ -9,7 +9,8 @@ work.
 
 - **Structs**: nested flat and aggregate fields, field access, literals,
   assignment, copy semantics, deep equality, printing, and value parameters and
-  returns are done. Arena-managed copies remain.
+  returns are done. Nested aggregate storage is deep-copied, so copied values
+  never alias their source.
 - **Arrays**: fixed-size arrays, arrays of structs, arrays of fixed arrays,
   indexing, copy semantics, and value parameters and returns are done.
   Growable `vec<T>` values are backed by the runtime allocator.
@@ -85,6 +86,9 @@ pipeline stays sound:
 - Structs are values: assignment and `let` copy the fields.
 - Structs work as locals, field reads, field writes, parameters, and returns.
   Parameters and returns copy the record.
+- Nested struct and array storage is deep-copied on assignment, literal
+  construction, field and index writes, parameter passing, returns, and vector
+  insertion.
 - Struct printing renders `{ value, ... }` recursively, quoting string fields.
   Struct equality is supported for matching field types.
 - Arrays have a fixed length and may contain `int`, `bool`, `string`, structs,

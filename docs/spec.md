@@ -205,8 +205,11 @@ local name twice.
   newline.
 - Structs and arrays are passed to functions by value: the callee receives its
   own copy, and mutations do not affect the caller. Returning a struct or array
-  produces a fresh copy. Their storage is reclaimed together when the active
-  arena is reset or destroyed.
+  produces a fresh copy. Nested struct and array storage is copied recursively
+  by assignment, literal construction, field and index writes, parameter
+  passing, returns, and vector insertion, so a copied value never aliases its
+  source. Their storage is reclaimed together when the active arena is reset or
+  destroyed.
 - Every function must return a value on every path. An `if` is guaranteed to
   return only when it has an `else` and both branches return. A `while` loop
   does not guarantee a return.

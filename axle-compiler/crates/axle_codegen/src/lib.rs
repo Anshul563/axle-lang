@@ -862,13 +862,14 @@ impl ModuleEmitter<'_> {
             let offset = layout.local_offsets[&parameter.local];
             let destination = self.offset_address("%frame", offset, &mut output);
             match parameter.ty {
-                Type::Struct(id) => {
-                    let size = self.struct_layout(id, parameter.span)?.size;
-                    self.emit_bytes_copy(&format!("%p{}", parameter.index), destination, size, &mut output);
-                }
-                Type::Array(id) => {
-                    let size = self.array_layout(id, parameter.span)?.size;
-                    self.emit_bytes_copy(&format!("%p{}", parameter.index), destination, size, &mut output);
+                Type::Struct(_) | Type::Array(_) => {
+                    self.emit_deep_copy(
+                        &format!("%p{}", parameter.index),
+                        &destination,
+                        parameter.ty,
+                        parameter.span,
+                        &mut output,
+                    )?;
                 }
                 _ => {
                     writeln!(
@@ -1172,23 +1173,14 @@ impl ModuleEmitter<'_> {
                     )
                     .expect("writing to a String cannot fail");
                     match function.return_type {
-                        Type::Struct(id) => {
-                            let size = self.struct_layout(id, block.span)?.size;
-                            self.emit_bytes_copy(
+                        Type::Struct(_) | Type::Array(_) => {
+                            self.emit_deep_copy(
                                 &format!("%v{}", value.0),
-                                result_address.clone(),
-                                size,
+                                &result_address,
+                                function.return_type,
+                                block.span,
                                 output,
-                            );
-                        }
-                        Type::Array(id) => {
-                            let size = self.array_layout(id, block.span)?.size;
-                            self.emit_bytes_copy(
-                                &format!("%v{}", value.0),
-                                result_address.clone(),
-                                size,
-                                output,
-                            );
+                            )?;
                         }
                         _ => {
                             writeln!(
@@ -1253,21 +1245,8 @@ impl ModuleEmitter<'_> {
         )
         .expect("writing to a String cannot fail");
         match ty {
-            Type::Struct(id) => {
-                let size = self.struct_layout(id, span)?.size;
-                let copy = self.fresh_scratch();
-                writeln!(output, "\t{copy} =l call $axle_alloc(l {size})")
-                    .expect("writing to a String cannot fail");
-                self.emit_bytes_copy(&result_pointer, copy.clone(), size, output);
-                writeln!(output, "\t%v{} =l copy {copy}", result.0)
-                    .expect("writing to a String cannot fail");
-            }
-            Type::Array(id) => {
-                let size = self.array_layout(id, span)?.size;
-                let copy = self.fresh_scratch();
-                writeln!(output, "\t{copy} =l call $axle_alloc(l {size})")
-                    .expect("writing to a String cannot fail");
-                self.emit_bytes_copy(&result_pointer, copy.clone(), size, output);
+            Type::Struct(_) | Type::Array(_) => {
+                let copy = self.emit_value_copy_from_address(&result_pointer, ty, span, output)?;
                 writeln!(output, "\t%v{} =l copy {copy}", result.0)
                     .expect("writing to a String cannot fail");
             }
@@ -1396,23 +1375,14 @@ impl ModuleEmitter<'_> {
                 return Err(self.error(parameter.span, "parameter and local slot types differ"));
             }
             match parameter.ty {
-                Type::Struct(id) => {
-                    let size = self.struct_layout(id, parameter.span)?.size;
-                    self.emit_bytes_copy(
+                Type::Struct(_) | Type::Array(_) => {
+                    self.emit_deep_copy(
                         &format!("%p{}", parameter.index),
-                        format!("%slot{}", parameter.local.0),
-                        size,
+                        &format!("%slot{}", parameter.local.0),
+                        parameter.ty,
+                        parameter.span,
                         output,
-                    );
-                }
-                Type::Array(id) => {
-                    let size = self.array_layout(id, parameter.span)?.size;
-                    self.emit_bytes_copy(
-                        &format!("%p{}", parameter.index),
-                        format!("%slot{}", parameter.local.0),
-                        size,
-                        output,
-                    );
+                    )?;
                 }
                 _ => {
                     writeln!(
@@ -1510,12 +1480,14 @@ impl ModuleEmitter<'_> {
             InstructionKind::StoreLocal { local, value } => {
                 let ty = self.local_type(locals, *local, instruction.span)?;
                 self.require_value_type(value_types, *value, ty, instruction.span)?;
-                if let Type::Struct(id) = ty {
-                    let size = self.struct_layout(id, instruction.span)?.size;
-                    self.emit_struct_copy(*value, format!("%slot{}", local.0), size, output);
-                } else if let Type::Array(id) = ty {
-                    let size = self.array_layout(id, instruction.span)?.size;
-                    self.emit_struct_copy(*value, format!("%slot{}", local.0), size, output);
+                if matches!(ty, Type::Struct(_) | Type::Array(_)) {
+                    self.emit_deep_copy(
+                        &format!("%v{}", value.0),
+                        &format!("%slot{}", local.0),
+                        ty,
+                        instruction.span,
+                        output,
+                    )?;
                 } else {
                     writeln!(
                         output,
@@ -1666,7 +1638,14 @@ impl ModuleEmitter<'_> {
                 let destination = format!("%struct{}", result.0);
                 for (value, field) in fields.iter().zip(&layout_fields) {
                     self.require_value_type(value_types, *value, field.ty, instruction.span)?;
-                    self.emit_store_at(&destination, field.offset, field.ty, *value, output);
+                    self.emit_store_at(
+                        &destination,
+                        field.offset,
+                        field.ty,
+                        *value,
+                        instruction.span,
+                        output,
+                    )?;
                 }
                 writeln!(output, "\t%v{} =l copy {destination}", result.0)
                     .expect("writing to a String cannot fail");
@@ -1715,13 +1694,7 @@ impl ModuleEmitter<'_> {
                 })?;
                 self.require_value_type(value_types, *value, field.ty, instruction.span)?;
                 let address = self.field_address(*base, field.offset, output);
-                writeln!(
-                    output,
-                    "\t{} %v{}, {address}",
-                    store_instruction(field.ty),
-                    value.0
-                )
-                .expect("writing to a String cannot fail");
+                self.emit_store_value(&address, field.ty, *value, instruction.span, output)?;
             }
             InstructionKind::ArrayLiteral {
                 result,
@@ -1743,8 +1716,9 @@ impl ModuleEmitter<'_> {
                         8 * index as u64,
                         layout.element,
                         *value,
+                        instruction.span,
                         output,
-                    );
+                    )?;
                 }
                 writeln!(output, "\t%v{} =l copy {destination}", result.0)
                     .expect("writing to a String cannot fail");
@@ -1933,24 +1907,13 @@ impl ModuleEmitter<'_> {
                     let slot = self.fresh_scratch();
                     writeln!(output, "\t{slot} =l alloc8 8")
                         .expect("writing to a String cannot fail");
-                    match vector.element {
-                        Type::Bool => writeln!(output, "\tstorew %v{}, {slot}", value.0),
-                        Type::Int
-                        | Type::String
-                        | Type::Struct(_)
-                        | Type::Array(_)
-                        | Type::Vector(_)
-                        | Type::Task(_)
-                        | Type::Json
-                        | Type::Map
-                        | Type::Set
-                        | Type::HttpRequest
-                        | Type::HttpResponse
-                        | Type::HttpRouter
-                        | Type::HttpServer
-                        | Type::StringBuilder => writeln!(output, "\tstorel %v{}, {slot}", value.0),
-                    }
-                    .expect("writing to a String cannot fail");
+                    self.emit_vector_element_store(
+                        &slot,
+                        vector.element,
+                        *value,
+                        instruction.span,
+                        output,
+                    )?;
                     writeln!(output, "\tcall $axle_vec_push(l %v{}, l {slot})", result.0)
                         .expect("writing to a String cannot fail");
                 }
@@ -1975,24 +1938,13 @@ impl ModuleEmitter<'_> {
                 )?;
                 let slot = self.fresh_scratch();
                 writeln!(output, "\t{slot} =l alloc8 8").expect("writing to a String cannot fail");
-                match vector_layout.element {
-                    Type::Bool => writeln!(output, "\tstorew %v{}, {slot}", value.0),
-                    Type::Int
-                    | Type::String
-                    | Type::Struct(_)
-                    | Type::Array(_)
-                    | Type::Vector(_)
-                    | Type::Task(_)
-                    | Type::Json
-                    | Type::Map
-                    | Type::Set
-                    | Type::HttpRequest
-                    | Type::HttpResponse
-                    | Type::HttpRouter
-                    | Type::HttpServer
-                    | Type::StringBuilder => writeln!(output, "\tstorel %v{}, {slot}", value.0),
-                }
-                .expect("writing to a String cannot fail");
+                self.emit_vector_element_store(
+                    &slot,
+                    vector_layout.element,
+                    *value,
+                    instruction.span,
+                    output,
+                )?;
                 writeln!(output, "\tcall $axle_vec_push(l %v{}, l {slot})", vector.0)
                     .expect("writing to a String cannot fail");
                 writeln!(output, "\t%v{} =l copy %v{}", result.0, vector.0)
@@ -2032,31 +1984,13 @@ impl ModuleEmitter<'_> {
                     )
                     .expect("writing to a String cannot fail");
                     match ty {
-                        Type::Struct(id) => {
-                            let size = self.struct_layout(*id, instruction.span)?.size;
-                            let copy = self.fresh_scratch();
-                            writeln!(output, "\t{copy} =l call $axle_alloc(l {size})")
-                                .expect("writing to a String cannot fail");
-                            self.emit_bytes_copy(
+                        Type::Struct(_) | Type::Array(_) => {
+                            let copy = self.emit_value_copy_from_address(
                                 &result_pointer,
-                                copy.clone(),
-                                size,
+                                *ty,
+                                instruction.span,
                                 output,
-                            );
-                            writeln!(output, "\t%v{} =l copy {copy}", result.0)
-                                .expect("writing to a String cannot fail");
-                        }
-                        Type::Array(id) => {
-                            let size = self.array_layout(*id, instruction.span)?.size;
-                            let copy = self.fresh_scratch();
-                            writeln!(output, "\t{copy} =l call $axle_alloc(l {size})")
-                                .expect("writing to a String cannot fail");
-                            self.emit_bytes_copy(
-                                &result_pointer,
-                                copy.clone(),
-                                size,
-                                output,
-                            );
+                            )?;
                             writeln!(output, "\t%v{} =l copy {copy}", result.0)
                                 .expect("writing to a String cannot fail");
                         }
@@ -2182,13 +2116,13 @@ impl ModuleEmitter<'_> {
                         )
                         .expect("writing to a String cannot fail");
                         let address = self.index_address(*base, *index, output);
-                        writeln!(
+                        self.emit_store_value(
+                            &address,
+                            layout.element,
+                            *value,
+                            instruction.span,
                             output,
-                            "\t{} %v{}, {address}",
-                            store_instruction(layout.element),
-                            value.0
-                        )
-                        .expect("writing to a String cannot fail");
+                        )?;
                     }
                     Type::Vector(id) => {
                         let layout = *self.vector_layout(id, instruction.span)?;
@@ -2206,13 +2140,13 @@ impl ModuleEmitter<'_> {
                             base.0, index.0
                         )
                         .expect("writing to a String cannot fail");
-                        writeln!(
+                        self.emit_store_value(
+                            &address,
+                            layout.element,
+                            *value,
+                            instruction.span,
                             output,
-                            "\t{} %v{}, {address}",
-                            store_instruction(layout.element),
-                            value.0
-                        )
-                        .expect("writing to a String cannot fail");
+                        )?;
                     }
                     _ => {
                         return Err(self.error(
@@ -2573,13 +2507,13 @@ impl ModuleEmitter<'_> {
             Terminator::Return(value) => {
                 self.require_value_type(value_types, *value, function.return_type, block.span)?;
                 match function.return_type {
-                    Type::Struct(id) => {
-                        let size = self.struct_layout(id, block.span)?.size;
-                        self.emit_returned_copy(*value, size, output);
-                    }
-                    Type::Array(id) => {
-                        let size = self.array_layout(id, block.span)?.size;
-                        self.emit_returned_copy(*value, size, output);
+                    Type::Struct(_) | Type::Array(_) => {
+                        self.emit_returned_copy(
+                            *value,
+                            function.return_type,
+                            block.span,
+                            output,
+                        )?;
                     }
                     _ => {
                         writeln!(output, "\tret %v{}", value.0)
@@ -2801,75 +2735,211 @@ impl ModuleEmitter<'_> {
         offset: u64,
         ty: Type,
         value: ValueId,
+        span: Span,
         output: &mut String,
-    ) {
-        let address = if offset == 0 {
-            base.to_owned()
-        } else {
-            let address = self.fresh_scratch();
-            writeln!(output, "\t{address} =l add {base}, {offset}")
-                .expect("writing to a String cannot fail");
-            address
-        };
-        writeln!(
-            output,
-            "\t{} %v{}, {address}",
-            store_instruction(ty),
-            value.0
-        )
-        .expect("writing to a String cannot fail");
+    ) -> Result<(), CodegenError> {
+        let address = self.address_with_offset(base, offset, output);
+        self.emit_store_value(&address, ty, value, span, output)
     }
 
-    fn emit_struct_copy(
+    fn emit_store_value(
         &mut self,
-        source: ValueId,
-        destination: String,
-        size: u64,
+        address: &str,
+        ty: Type,
+        value: ValueId,
+        span: Span,
         output: &mut String,
-    ) {
-        self.emit_bytes_copy(&format!("%v{}", source.0), destination, size, output);
-    }
-
-    fn emit_returned_copy(&mut self, source: ValueId, size: u64, output: &mut String) {
-        let result = self.fresh_scratch();
-        writeln!(output, "\t{result} =l call $axle_alloc(l {size})")
+    ) -> Result<(), CodegenError> {
+        if matches!(ty, Type::Struct(_) | Type::Array(_)) {
+            let copy = self.emit_value_copy(value, ty, span, output)?;
+            writeln!(output, "\tstorel {copy}, {address}")
+                .expect("writing to a String cannot fail");
+        } else {
+            writeln!(
+                output,
+                "\t{} %v{}, {address}",
+                store_instruction(ty),
+                value.0
+            )
             .expect("writing to a String cannot fail");
-        self.emit_bytes_copy(&format!("%v{}", source.0), result.clone(), size, output);
-        writeln!(output, "\tret {result}").expect("writing to a String cannot fail");
+        }
+        Ok(())
     }
 
-    fn emit_bytes_copy(
+    fn emit_vector_element_store(
+        &mut self,
+        slot: &str,
+        element: Type,
+        value: ValueId,
+        span: Span,
+        output: &mut String,
+    ) -> Result<(), CodegenError> {
+        match element {
+            Type::Bool => writeln!(output, "\tstorew %v{}, {slot}", value.0),
+            Type::Struct(_) | Type::Array(_) => {
+                let copy = self.emit_value_copy(value, element, span, output)?;
+                writeln!(output, "\tstorel {copy}, {slot}")
+            }
+            _ => writeln!(output, "\tstorel %v{}, {slot}", value.0),
+        }
+        .expect("writing to a String cannot fail");
+        Ok(())
+    }
+
+    /// Allocates a fresh arena block for `value` and recursively copies any
+    /// nested struct or array storage into it. The returned address is the new
+    /// copy.
+    fn emit_value_copy(
+        &mut self,
+        value: ValueId,
+        ty: Type,
+        span: Span,
+        output: &mut String,
+    ) -> Result<String, CodegenError> {
+        self.emit_value_copy_from_address(&format!("%v{}", value.0), ty, span, output)
+    }
+
+    fn emit_value_copy_from_address(
         &mut self,
         source: &str,
-        destination: String,
-        size: u64,
+        ty: Type,
+        span: Span,
         output: &mut String,
-    ) {
-        let mut offset = 0;
-        while offset < size {
-            let source_address = if offset == 0 {
-                source.to_owned()
-            } else {
-                let address = self.fresh_scratch();
-                writeln!(output, "\t{address} =l add {source}, {offset}")
-                    .expect("writing to a String cannot fail");
-                address
-            };
-            let value = self.fresh_scratch();
-            writeln!(output, "\t{value} =l loadl {source_address}")
-                .expect("writing to a String cannot fail");
-            let destination_address = if offset == 0 {
-                destination.clone()
-            } else {
-                let address = self.fresh_scratch();
-                writeln!(output, "\t{address} =l add {destination}, {offset}")
-                    .expect("writing to a String cannot fail");
-                address
-            };
-            writeln!(output, "\tstorel {value}, {destination_address}")
-                .expect("writing to a String cannot fail");
-            offset += 8;
+    ) -> Result<String, CodegenError> {
+        let size = self.type_size(ty, span)?;
+        let copy = self.fresh_scratch();
+        writeln!(output, "\t{copy} =l call $axle_alloc(l {size})")
+            .expect("writing to a String cannot fail");
+        self.emit_deep_copy(source, &copy, ty, span, output)?;
+        Ok(copy)
+    }
+
+    fn emit_returned_copy(
+        &mut self,
+        source: ValueId,
+        ty: Type,
+        span: Span,
+        output: &mut String,
+    ) -> Result<(), CodegenError> {
+        let result = self.emit_value_copy(source, ty, span, output)?;
+        writeln!(output, "\tret {result}").expect("writing to a String cannot fail");
+        Ok(())
+    }
+
+    fn type_size(&self, ty: Type, span: Span) -> Result<u64, CodegenError> {
+        match ty {
+            Type::Struct(id) => Ok(self.struct_layout(id, span)?.size),
+            Type::Array(id) => Ok(self.array_layout(id, span)?.size),
+            _ => Ok(8),
         }
+    }
+
+    fn emit_deep_copy(
+        &mut self,
+        source: &str,
+        destination: &str,
+        ty: Type,
+        span: Span,
+        output: &mut String,
+    ) -> Result<(), CodegenError> {
+        match ty {
+            Type::Struct(id) => {
+                let fields = self.struct_layout(id, span)?.fields.clone();
+                for field in fields {
+                    self.emit_slot_copy(
+                        source,
+                        field.offset,
+                        destination,
+                        field.offset,
+                        field.ty,
+                        span,
+                        output,
+                    )?;
+                }
+            }
+            Type::Array(id) => {
+                let layout = *self.array_layout(id, span)?;
+                for index in 0..layout.length {
+                    let offset = 8 * index as u64;
+                    self.emit_slot_copy(
+                        source,
+                        offset,
+                        destination,
+                        offset,
+                        layout.element,
+                        span,
+                        output,
+                    )?;
+                }
+            }
+            _ => {
+                let value = self.fresh_scratch();
+                writeln!(
+                    output,
+                    "\t{value} ={} {} {source}",
+                    qbe_type(ty),
+                    load_instruction(ty)
+                )
+                .expect("writing to a String cannot fail");
+                writeln!(output, "\t{} {value}, {destination}", store_instruction(ty))
+                    .expect("writing to a String cannot fail");
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_slot_copy(
+        &mut self,
+        source: &str,
+        source_offset: u64,
+        destination: &str,
+        destination_offset: u64,
+        ty: Type,
+        span: Span,
+        output: &mut String,
+    ) -> Result<(), CodegenError> {
+        let source_address = self.address_with_offset(source, source_offset, output);
+        let destination_address =
+            self.address_with_offset(destination, destination_offset, output);
+        if matches!(ty, Type::Struct(_) | Type::Array(_)) {
+            let pointer = self.fresh_scratch();
+            writeln!(output, "\t{pointer} =l loadl {source_address}")
+                .expect("writing to a String cannot fail");
+            let size = self.type_size(ty, span)?;
+            let copy = self.fresh_scratch();
+            writeln!(output, "\t{copy} =l call $axle_alloc(l {size})")
+                .expect("writing to a String cannot fail");
+            self.emit_deep_copy(&pointer, &copy, ty, span, output)?;
+            writeln!(output, "\tstorel {copy}, {destination_address}")
+                .expect("writing to a String cannot fail");
+        } else {
+            let value = self.fresh_scratch();
+            writeln!(
+                output,
+                "\t{value} ={} {} {source_address}",
+                qbe_type(ty),
+                load_instruction(ty)
+            )
+            .expect("writing to a String cannot fail");
+            writeln!(
+                output,
+                "\t{} {value}, {destination_address}",
+                store_instruction(ty)
+            )
+            .expect("writing to a String cannot fail");
+        }
+        Ok(())
+    }
+
+    fn address_with_offset(&mut self, base: &str, offset: u64, output: &mut String) -> String {
+        if offset == 0 {
+            return base.to_owned();
+        }
+        let address = self.fresh_scratch();
+        writeln!(output, "\t{address} =l add {base}, {offset}")
+            .expect("writing to a String cannot fail");
+        address
     }
 
     fn struct_layout(&self, id: StructId, span: Span) -> Result<&CfgStruct, CodegenError> {
@@ -3370,6 +3440,29 @@ mod tests {
 
         assert!(output.contains("%struct"));
         assert!(output.contains("%array"));
+        assert!(output.contains("loadl"));
+        assert!(output.contains("storel"));
+    }
+
+    #[test]
+    fn emits_deep_copies_for_nested_aggregate_stores() {
+        let output = emit_source(
+            "struct Inner { value: int }
+             struct Outer { inner: Inner }
+             fn main() -> int {
+                 let inner = Inner { value: 7 };
+                 let outer = Outer { inner: inner };
+                 inner.value = 9;
+                 return outer.inner.value;
+             }",
+        )
+        .expect("nested aggregate copies should emit QBE");
+
+        let allocations = output.matches("call $axle_alloc").count();
+        assert!(
+            allocations >= 5,
+            "expected copies of the inner record, got {allocations} allocations"
+        );
         assert!(output.contains("loadl"));
         assert!(output.contains("storel"));
     }
