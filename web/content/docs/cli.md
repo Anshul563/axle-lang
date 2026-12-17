@@ -13,7 +13,7 @@ file, package directory, or `axle.toml` where supported.
 | `axle debug-build <path> [-o output]` | Build a source-debuggable scalar executable |
 | `axle fmt <file>` | Format an Axle source file in place |
 | `axle init [path]` | Create a package manifest and starter source file |
-| `axle lock [path]` | Generate `axle.lock` from local dependencies and validate version constraints |
+| `axle lock [path]` | Generate `axle.lock` from direct and transitive local dependencies and validate version constraints |
 | `axle test [directory]` | Run `.axl` test cases in a directory |
 | `axle lsp` | Start the JSON-RPC language server on standard I/O |
 

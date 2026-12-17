@@ -94,7 +94,11 @@ Version constraints support caret and bare versions (`^1.2.3` or `1.2.3`),
 tilde (`~1.2.3`), exact (`=1.2.3`), comparisons (`>`, `>=`, `<`, `<=`),
 comma-separated conjunctions, and wildcards (`*`, `1.*`, `1.2.*`). Constraints
 are validated when a package is resolved and when `axle.lock` is generated.
-Registry downloads are not implemented. The current manifest reader accepts the
+Resolution follows dependencies transitively: each dependency's own manifest
+contributes further dependencies, cycles are tolerated, and a package reached
+through multiple paths is resolved once while every incoming version constraint
+is still checked. Registry downloads are not implemented. The current manifest
+reader accepts the
 `[package]` name/version and `[dependencies]` subset shown above; it is not a
 general TOML implementation.
 
@@ -163,8 +167,11 @@ HTTP/1.1 server. The fourth route argument is a named function with signature
 
 `axle init [path]` creates a package manifest and entry point.
 `axle lex <path>` prints the token stream with line and column positions.
-`axle lock [path]` validates local dependency version constraints and writes
-`axle.lock` with deterministic paths, resolved versions, and manifest hashes.
+`axle lock [path]` validates direct and transitive local dependency version
+constraints and writes `axle.lock` with deterministic paths, resolved versions,
+and manifest hashes. Direct dependencies use their manifest key; transitive
+dependencies use a quoted slash-separated path from the root package, such as
+`"util/math"`.
 `axle fmt <path>` formats an Axle source file.
 `axle lsp` runs the JSON-RPC language server over standard I/O.
 `axle c <path>` emits C from the own scalar native backend.

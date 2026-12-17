@@ -68,9 +68,9 @@ work.
 
 ## Phase 5 — Toolchain and ecosystem
 
-- Package initialization, local dependency lockfiles, and semantic version
-  constraints are implemented. Registry publishing/download and transitive
-  version resolution remain.
+- Package initialization, local dependency lockfiles, semantic version
+  constraints, and transitive dependency validation/locking are implemented.
+  Registry publishing/download remains.
 - A JSON-RPC language server skeleton and document formatter are implemented.
   VS Code syntax highlighting and language configuration are provided.
 - Debug symbols, `-g`, optimization levels (`AXLE_OPT`, `--debug`,

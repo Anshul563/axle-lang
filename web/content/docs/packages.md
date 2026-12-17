@@ -46,8 +46,11 @@ Package versions use `major.minor.patch`. Constraints may use caret or bare
 versions (`^1.2.3`, `1.2.3`), tilde (`~1.2.3`), exact (`=1.2.3`), comparisons
 (`>`, `>=`, `<`, `<=`), comma-separated conjunctions, and wildcards (`*`,
 `1.*`, `1.2.*`). Axle checks each dependency's manifest version when resolving
-imports and when generating a lockfile. Axle does not yet download registry
-packages.
+imports and when generating a lockfile. Resolution follows dependencies
+transitively: each dependency's manifest contributes its own dependencies,
+cycles are tolerated, and a shared package reached by multiple importers is
+resolved once while every version constraint is still validated. Axle does not
+yet download registry packages.
 
 Generate `axle.lock` from the manifest's local dependency paths with:
 
@@ -57,8 +60,11 @@ axle lock
 ```
 
 The lockfile records canonical dependency paths, resolved versions, and hashes
-of their manifests. The current command validates version constraints and
-regenerates the lockfile; it is not a package installer or a registry resolver.
+of their manifests for direct and transitive dependencies. Direct entries use
+their manifest keys; transitive entries use a quoted slash-separated path from
+the root package, such as `"text/unicode"`. The current command validates
+version constraints and regenerates the lockfile; it is not a package installer
+or a registry resolver.
 
 ## Import source files
 
