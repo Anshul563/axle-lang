@@ -14,6 +14,8 @@ work.
 - **Arrays**: fixed-size arrays, arrays of structs, arrays of fixed arrays,
   indexing, copy semantics, and value parameters and returns are done.
   Growable `vec<T>` values are backed by the runtime allocator.
+- **Printing**: structs, fixed arrays, and vectors print recursively in a
+  consistent value format.
 - **Richer strings**: concatenation with `+`, `len`, byte indexing,
   `substring(text, start, length)`, `index_of(text, needle)`, and an
   arena-backed `StringBuilder` (`builder_new`, `builder_append`,
@@ -99,6 +101,9 @@ pipeline stays sound:
   are bounds-checked at runtime.
 - Array printing renders `[value, ...]` recursively, quoting string elements.
   Array equality is supported for matching fixed array types.
+- Vector printing renders `[value, ...]` recursively, quoting string elements,
+  and handles nested vectors, structs, and fixed arrays. Empty vectors print as
+  `[]`.
 - Strings support concatenation, `len`, single-byte indexing, bounded
   `substring` copies, `index_of` byte search, and an arena-backed
   `StringBuilder`. The builtin `len` also works on fixed-size arrays and

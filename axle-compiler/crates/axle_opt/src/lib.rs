@@ -640,13 +640,13 @@ fn eliminate_dead_values(function: &mut CfgFunction, stats: &mut OptimizeStats) 
                     | InstructionKind::Length { result, .. }
                     | InstructionKind::Substring { result, .. }
                     | InstructionKind::IndexOf { result, .. }
-                    | InstructionKind::VectorLiteral { result, .. }
-                    | InstructionKind::Pop { result, .. } => Some(*result),
+                    | InstructionKind::VectorLiteral { result, .. } => Some(*result),
                     InstructionKind::StoreLocal { .. }
                     | InstructionKind::StoreField { .. }
                     | InstructionKind::StoreIndex { .. }
                     | InstructionKind::Call { .. }
                     | InstructionKind::Push { .. }
+                    | InstructionKind::Pop { .. }
                     | InstructionKind::Print { .. }
                     | InstructionKind::TaskBuiltin { .. }
                     | InstructionKind::Await { .. } => None,
@@ -1509,6 +1509,20 @@ mod tests {
         assert_eq!(
             value_is_constant(&program, returned_value(&program)),
             Some(Constant::Integer(5))
+        );
+    }
+
+    #[test]
+    fn keeps_pop_even_when_its_result_is_unused() {
+        let (program, _) = optimize_source(
+            "fn main() -> int { let values = vec(1); pop(values); return len(values); }",
+        );
+        assert_eq!(
+            instruction_count(&program, |kind| matches!(
+                kind,
+                InstructionKind::Pop { .. }
+            )),
+            1
         );
     }
 

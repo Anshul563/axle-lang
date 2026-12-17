@@ -207,10 +207,10 @@ local name twice.
   copies its handle.
 - Struct and array values support deep `==` and `!=` comparisons when their types
   match. Struct fields and array elements are compared recursively within the
-  supported field and element types. `print` also accepts structs and fixed
-  arrays: a struct prints as `{ value, ... }` and an array as `[value, ...]`,
-  recursively, with nested strings quoted. Each `print` statement ends with a
-  newline.
+  supported field and element types. `print` also accepts structs, fixed arrays,
+  and vectors: a struct prints as `{ value, ... }`, a fixed array or vector as
+  `[value, ...]`, recursively, with nested strings quoted. Each `print` statement
+  ends with a newline.
 - Structs and arrays are passed to functions by value: the callee receives its
   own copy, and mutations do not affect the caller. Returning a struct or array
   produces a fresh copy. Nested struct and array storage is copied recursively

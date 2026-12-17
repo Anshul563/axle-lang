@@ -693,10 +693,7 @@ impl<'a> Checker<'a> {
                 }
             }
             StatementKind::Print { value } => {
-                let value_type = self.check_expression(value);
-                if let Some(Type::Vector(_)) = value_type {
-                    self.error(value.span, "cannot print a vector value".to_owned());
-                }
+                self.check_expression(value);
             }
             StatementKind::If {
                 condition,
@@ -2306,10 +2303,14 @@ mod tests {
              fn main() -> int {
                  let p = Point { x: 1 };
                  print(p);
+                 let values = [1, 2];
+                 print(values);
+                 let numbers = vec(1, 2);
+                 print(numbers);
                  return 0;
              }",
         )
-        .expect("struct values should type-check as printable");
+        .expect("struct, array, and vector values should type-check as printable");
     }
 
     #[test]

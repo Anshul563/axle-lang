@@ -585,6 +585,7 @@ fn emit_qbe_unit(
         data_definitions: Vec::new(),
         next_string_id: 0,
         next_scratch_id: 0,
+        next_label_id: 0,
     };
 
     let main_function = if is_root { emitter.find_main()? } else { None };
@@ -686,6 +687,7 @@ struct ModuleEmitter<'a> {
     data_definitions: Vec<String>,
     next_string_id: usize,
     next_scratch_id: usize,
+    next_label_id: usize,
 }
 
 impl ModuleEmitter<'_> {
@@ -2174,12 +2176,9 @@ impl ModuleEmitter<'_> {
                         writeln!(output, "\tcall $axle_print_string(l {data}, l {length})")
                             .expect("writing to a String cannot fail");
                     }
-                    Type::Struct(_) | Type::Array(_) => {
+                    Type::Struct(_) | Type::Array(_) | Type::Vector(_) => {
                         self.emit_aggregate_print(instruction.span, *value, ty, output)?;
                         self.emit_raw_text("\n", output);
-                    }
-                    Type::Vector(_) => {
-                        return Err(self.error(instruction.span, "cannot print a vector value"));
                     }
                     Type::Task(_) => {
                         return Err(self.error(instruction.span, "cannot print a task value"));
@@ -2657,10 +2656,86 @@ impl ModuleEmitter<'_> {
                 }
                 self.emit_raw_text("]", output);
             }
+            Type::Vector(id) => {
+                let element = self.vector_layout(id, span)?.element;
+                self.emit_vector_print_at(span, base, element, output)?;
+            }
             _ => {
-                return Err(self.error(span, "aggregate print requires a struct or array"));
+                return Err(self.error(span, "aggregate print requires a struct, array, or vector"));
             }
         }
+        Ok(())
+    }
+
+    fn emit_vector_print_at(
+        &mut self,
+        span: Span,
+        base: &str,
+        element: Type,
+        output: &mut String,
+    ) -> Result<(), CodegenError> {
+        let label_id = self.next_label_id;
+        self.next_label_id += 1;
+        let loop_label = format!("axle_vec_print_{label_id}_loop");
+        let body_label = format!("axle_vec_print_{label_id}_body");
+        let separator_label = format!("axle_vec_print_{label_id}_separator");
+        let element_label = format!("axle_vec_print_{label_id}_element");
+        let end_label = format!("axle_vec_print_{label_id}_end");
+
+        let length = self.fresh_scratch();
+        let index_slot = self.fresh_scratch();
+        let zero = self.fresh_scratch();
+        writeln!(output, "\t{length} =l call $axle_vec_len(l {base})")
+            .expect("writing to a String cannot fail");
+        writeln!(output, "\t{zero} =l copy 0").expect("writing to a String cannot fail");
+        writeln!(output, "\t{index_slot} =l alloc8 8")
+            .expect("writing to a String cannot fail");
+        writeln!(output, "\tstorel {zero}, {index_slot}")
+            .expect("writing to a String cannot fail");
+        self.emit_raw_text("[", output);
+        writeln!(output, "\tjmp @{loop_label}").expect("writing to a String cannot fail");
+
+        let index = self.fresh_scratch();
+        let condition = self.fresh_scratch();
+        writeln!(output, "@{loop_label}").expect("writing to a String cannot fail");
+        writeln!(output, "\t{index} =l loadl {index_slot}")
+            .expect("writing to a String cannot fail");
+        writeln!(output, "\t{condition} =w csltl {index}, {length}")
+            .expect("writing to a String cannot fail");
+        writeln!(output, "\tjnz {condition}, @{body_label}, @{end_label}")
+            .expect("writing to a String cannot fail");
+
+        let has_previous = self.fresh_scratch();
+        writeln!(output, "@{body_label}").expect("writing to a String cannot fail");
+        writeln!(output, "\t{has_previous} =w csgtl {index}, 0")
+            .expect("writing to a String cannot fail");
+        writeln!(
+            output,
+            "\tjnz {has_previous}, @{separator_label}, @{element_label}"
+        )
+        .expect("writing to a String cannot fail");
+
+        writeln!(output, "@{separator_label}").expect("writing to a String cannot fail");
+        self.emit_raw_text(", ", output);
+        writeln!(output, "\tjmp @{element_label}").expect("writing to a String cannot fail");
+
+        writeln!(output, "@{element_label}").expect("writing to a String cannot fail");
+        let slot = self.fresh_scratch();
+        writeln!(
+            output,
+            "\t{slot} =l call $axle_vec_get(l {base}, l {index})"
+        )
+        .expect("writing to a String cannot fail");
+        self.emit_slot_print(span, &slot, element, output)?;
+        let next = self.fresh_scratch();
+        writeln!(output, "\t{next} =l add {index}, 1")
+            .expect("writing to a String cannot fail");
+        writeln!(output, "\tstorel {next}, {index_slot}")
+            .expect("writing to a String cannot fail");
+        writeln!(output, "\tjmp @{loop_label}").expect("writing to a String cannot fail");
+
+        writeln!(output, "@{end_label}").expect("writing to a String cannot fail");
+        self.emit_raw_text("]", output);
         Ok(())
     }
 
@@ -2696,7 +2771,7 @@ impl ModuleEmitter<'_> {
                     .expect("writing to a String cannot fail");
                 self.emit_raw_text("\"", output);
             }
-            Type::Struct(_) | Type::Array(_) => {
+            Type::Struct(_) | Type::Array(_) | Type::Vector(_) => {
                 let nested = self.fresh_scratch();
                 writeln!(output, "\t{nested} =l loadl {address}")
                     .expect("writing to a String cannot fail");
@@ -3575,5 +3650,22 @@ mod tests {
         assert!(output.contains("call $axle_print_int_raw"));
         assert!(output.contains("call $axle_print_bool_raw"));
         assert!(output.contains("call $axle_print_string_raw"));
+    }
+
+    #[test]
+    fn emits_vector_printing_loops() {
+        let output = emit_source(
+            "fn main() -> int {
+                 let numbers = vec(1, 2);
+                 print(numbers);
+                 return 0;
+             }",
+        )
+        .expect("vector printing should emit QBE");
+
+        assert!(output.contains("call $axle_vec_len"));
+        assert!(output.contains("call $axle_vec_get"));
+        assert!(output.contains("@axle_vec_print_0_loop"));
+        assert!(output.contains("=w csltl"));
     }
 }
