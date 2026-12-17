@@ -24,7 +24,7 @@ entry point.
 ## Manifest and local dependencies
 
 The current manifest format supports a package name/version and local path
-dependencies:
+dependencies, with optional semantic version constraints:
 
 ```toml
 [package]
@@ -33,11 +33,21 @@ version = "0.1.0"
 
 [dependencies]
 text = "../axle-text"
+geometry = { path = "../axle-geometry", version = "^1.2.0" }
+
+[dependencies.http]
+path = "../axle-http"
+version = "~0.4.0"
 ```
 
 A dependency path points to another package directory containing
-`axle.toml` and `src/lib.axl`. Axle does not yet download registry packages or
-resolve version ranges.
+`axle.toml` and `src/lib.axl`. A bare string path has no version constraint.
+Package versions use `major.minor.patch`. Constraints may use caret or bare
+versions (`^1.2.3`, `1.2.3`), tilde (`~1.2.3`), exact (`=1.2.3`), comparisons
+(`>`, `>=`, `<`, `<=`), comma-separated conjunctions, and wildcards (`*`,
+`1.*`, `1.2.*`). Axle checks each dependency's manifest version when resolving
+imports and when generating a lockfile. Axle does not yet download registry
+packages.
 
 Generate `axle.lock` from the manifest's local dependency paths with:
 
@@ -46,9 +56,9 @@ cd my-service
 axle lock
 ```
 
-The lockfile records canonical dependency paths and hashes of their manifests.
-The current command regenerates the lockfile; it is not a package installer or
-a registry resolver.
+The lockfile records canonical dependency paths, resolved versions, and hashes
+of their manifests. The current command validates version constraints and
+regenerates the lockfile; it is not a package installer or a registry resolver.
 
 ## Import source files
 

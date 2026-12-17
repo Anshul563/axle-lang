@@ -80,14 +80,21 @@ name = "service"
 version = "0.1.0"
 
 [dependencies]
-text = "../axle-text"
+text = { path = "../axle-text", version = "^0.1.0" }
 ```
 
 Dependencies are local paths to package directories containing `src/lib.axl`.
-They are imported by dependency name, such as `import "text";`. Registry
-downloads and version constraints are not implemented. The current manifest
-reader accepts the `[package]` name/version and `[dependencies]` string-path
-subset shown above; it is not a general TOML implementation.
+They are imported by dependency name, such as `import "text";`. A string path
+such as `text = "../axle-text"` is shorthand for a dependency without a version
+constraint. The alternative table form `[dependencies.text]` accepts `path` and
+`version` keys. Package versions use `major.minor.patch` semantic versions.
+Version constraints support caret and bare versions (`^1.2.3` or `1.2.3`),
+tilde (`~1.2.3`), exact (`=1.2.3`), comparisons (`>`, `>=`, `<`, `<=`),
+comma-separated conjunctions, and wildcards (`*`, `1.*`, `1.2.*`). Constraints
+are validated when a package is resolved and when `axle.lock` is generated.
+Registry downloads are not implemented. The current manifest reader accepts the
+`[package]` name/version and `[dependencies]` subset shown above; it is not a
+general TOML implementation.
 
 ## Runtime memory and ownership
 
@@ -154,7 +161,8 @@ HTTP/1.1 server. The fourth route argument is a named function with signature
 
 `axle init [path]` creates a package manifest and entry point.
 `axle lex <path>` prints the token stream with line and column positions.
-`axle lock [path]` writes `axle.lock` with deterministic local dependency hashes.
+`axle lock [path]` validates local dependency version constraints and writes
+`axle.lock` with deterministic paths, resolved versions, and manifest hashes.
 `axle fmt <path>` formats an Axle source file.
 `axle lsp` runs the JSON-RPC language server over standard I/O.
 `axle c <path>` emits C from the own scalar native backend.
@@ -471,7 +479,7 @@ fn main() -> int {
 
 ## Future features
 
-Registry package downloads and version resolution, incremental build caching,
-additional native targets, and static escape checking are not specified here.
+Registry package downloads and transitive version resolution, additional native
+targets, and static escape checking are not specified here.
 The implemented language, package, arena, async, and HTTP behavior described
 above is part of the current prototype, but remains subject to change.

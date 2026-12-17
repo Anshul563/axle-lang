@@ -28,11 +28,11 @@ work.
   Public APIs cannot leak private struct types.
 - Optional `fn init() -> int` hooks run dependency-first in stable import order.
 - Packages use `axle.toml`, `src/main.axl`, and `src/lib.axl`. Local path
-  dependencies resolve by package name.
+  dependencies resolve by package name and may declare semantic version
+  constraints, which are validated during resolution and locking.
 - Native builds emit a QBE unit and assembly file per source module, then link
   them. Generated assembly is cached by module IL and reused across builds.
-  Registry dependencies and version constraints remain future package-manager
-  work.
+  Registry dependencies remain future package-manager work.
 
 ## Phase 3 — Runtime and memory
 
@@ -65,8 +65,9 @@ work.
 
 ## Phase 5 — Toolchain and ecosystem
 
-- Package initialization and local dependency lockfiles are implemented.
-  Registry publishing/download and transitive version resolution remain.
+- Package initialization, local dependency lockfiles, and semantic version
+  constraints are implemented. Registry publishing/download and transitive
+  version resolution remain.
 - A JSON-RPC language server skeleton and document formatter are implemented.
   VS Code syntax highlighting and language configuration are provided.
 - Debug symbols, `-g`, optimization levels (`AXLE_OPT`, `--debug`,
@@ -105,8 +106,10 @@ pipeline stays sound:
 
 ## Current constraints (Phase 2, packages)
 
-- Package dependencies are local filesystem paths only; there is no registry,
-  lockfile, semantic versioning, or package download command.
+- Package dependencies are local filesystem paths with optional semantic
+  version constraints; there is no registry or package download command.
+  Lockfiles record direct dependency paths, resolved versions, and manifest
+  hashes.
 - Separate compilation emits per-module QBE and assembly units. Package builds
   cache generated assembly under `target/axle-cache` by module IL hash, and
   standalone builds use a per-output directory under the system temp directory.

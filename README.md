@@ -70,8 +70,8 @@ compiler itself requires no QBE to run, but `axle build` needs QBE and a C
 compiler. Windows and macOS are not supported yet.
 
 Packages use `axle.toml`, `src/main.axl` (or `src/lib.axl` for a library), and
-local path dependencies. Package registry resolution and incremental build
-caching are not implemented yet; see [`docs/spec.md`](docs/spec.md).
+local path dependencies with optional semantic version constraints. Package
+registry resolution is not implemented yet; see [`docs/spec.md`](docs/spec.md).
 
 `axle test` walks `tests/cases`, runs every `.axl` file through the entire
 pipeline, and compares the native program's standard output and exit code with
