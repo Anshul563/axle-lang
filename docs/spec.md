@@ -207,12 +207,12 @@ local name twice.
   `builder_to_string(builder)` copies the accumulated bytes into a new string.
   Builder storage is allocated from the active arena, and assigning a builder
   copies its handle.
-- Struct and array values support deep `==` and `!=` comparisons when their types
-  match. Struct fields and array elements are compared recursively within the
-  supported field and element types. `print` also accepts structs, fixed arrays,
-  and vectors: a struct prints as `{ value, ... }`, a fixed array or vector as
-  `[value, ...]`, recursively, with nested strings quoted. Each `print` statement
-  ends with a newline.
+- Struct, array, and vector values support deep `==` and `!=` comparisons when
+  their types match. Struct fields and array and vector elements are compared
+  recursively, including nested structs, arrays, and vectors. `print` also
+  accepts structs, fixed arrays, and vectors: a struct prints as `{ value, ... }`,
+  a fixed array or vector as `[value, ...]`, recursively, with nested strings
+  quoted. Each `print` statement ends with a newline.
 - Structs and arrays are passed to functions by value: the callee receives its
   own copy, and mutations do not affect the caller. Returning a struct or array
   produces a fresh copy. Nested struct and array storage is copied recursively

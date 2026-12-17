@@ -1,0 +1,69 @@
+struct Item {
+    value: int,
+    label: string,
+}
+
+fn main() -> int {
+    let a = vec(1, 2, 3);
+    let b = vec(1, 2, 3);
+    let c = vec(1, 2, 4);
+    print(a == b);
+    print(a != b);
+    print(a == c);
+    print(a != c);
+
+    let empty = vec(0);
+    pop(empty);
+    let empty2 = vec(1);
+    pop(empty2);
+    print(empty == empty2);
+    print(empty == a);
+    let short = vec(1, 2);
+    print(a == short);
+
+    let flags = vec(true, false);
+    let flags2 = vec(true, false);
+    print(flags == flags2);
+
+    let names = vec("Axle", "Lang");
+    let names2 = vec("Axle", "Lang");
+    let other_names = vec("Axle", "Other");
+    print(names == names2);
+    print(names == other_names);
+
+    let items = vec(
+        Item { value: 1, label: "a" },
+        Item { value: 2, label: "b" }
+    );
+    let same_items = vec(
+        Item { value: 1, label: "a" },
+        Item { value: 2, label: "b" }
+    );
+    let diff_items = vec(
+        Item { value: 1, label: "a" },
+        Item { value: 2, label: "c" }
+    );
+    print(items == same_items);
+    print(items == diff_items);
+
+    let rows = vec([1, 2], [3, 4]);
+    let rows2 = vec([1, 2], [3, 4]);
+    print(rows == rows2);
+    rows[1][0] = 9;
+    print(rows == rows2);
+
+    let grid = vec(vec(1, 2), vec(3));
+    let grid2 = vec(vec(1, 2), vec(3));
+    print(grid == grid2);
+    grid[0][1] = 8;
+    print(grid == grid2);
+
+    let alias = a;
+    alias[0] = 99;
+    print(a == b);
+
+    let words = vec("", "x");
+    let words2 = vec("", "x");
+    print(words == words2);
+    return 0;
+}

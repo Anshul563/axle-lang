@@ -2265,8 +2265,10 @@ impl ModuleEmitter<'_> {
         if matches!(
             operator,
             IrBinaryOperator::Equal | IrBinaryOperator::NotEqual
-        ) && matches!(left_type, Type::Struct(_) | Type::Array(_))
-        {
+        ) && matches!(
+            left_type,
+            Type::Struct(_) | Type::Array(_) | Type::Vector(_)
+        ) {
             if result_type != Type::Bool {
                 return Err(self.error(span, "aggregate comparison result must be bool"));
             }
@@ -2347,6 +2349,36 @@ impl ModuleEmitter<'_> {
             right,
             ty,
         } = comparison;
+        let equal = self.emit_aggregate_equality_value(
+            span,
+            &format!("%v{}", left.0),
+            &format!("%v{}", right.0),
+            ty,
+            output,
+        )?;
+
+        match operator {
+            IrBinaryOperator::Equal => {
+                writeln!(output, "\t%v{} =w copy {equal}", result.0)
+                    .expect("writing to a String cannot fail");
+            }
+            IrBinaryOperator::NotEqual => {
+                writeln!(output, "\t%v{} =w xor {equal}, 1", result.0)
+                    .expect("writing to a String cannot fail");
+            }
+            _ => return Err(self.error(span, "aggregate comparison must be equality")),
+        }
+        Ok(())
+    }
+
+    fn emit_aggregate_equality_value(
+        &mut self,
+        span: Span,
+        left_base: &str,
+        right_base: &str,
+        ty: Type,
+        output: &mut String,
+    ) -> Result<String, CodegenError> {
         let mut accumulated = self.fresh_scratch();
         writeln!(output, "\t{accumulated} =w copy 1").expect("writing to a String cannot fail");
 
@@ -2354,10 +2386,8 @@ impl ModuleEmitter<'_> {
             Type::Struct(id) => {
                 let fields = self.struct_layout(id, span)?.fields.clone();
                 for field in fields {
-                    let left_address =
-                        self.offset_address(&format!("%v{}", left.0), field.offset, output);
-                    let right_address =
-                        self.offset_address(&format!("%v{}", right.0), field.offset, output);
+                    let left_address = self.offset_address(left_base, field.offset, output);
+                    let right_address = self.offset_address(right_base, field.offset, output);
                     let equal = self.emit_slot_equality(
                         span,
                         &left_address,
@@ -2375,10 +2405,8 @@ impl ModuleEmitter<'_> {
                 let array = *self.array_layout(id, span)?;
                 for index in 0..array.length {
                     let offset = 8 * index as u64;
-                    let left_address =
-                        self.offset_address(&format!("%v{}", left.0), offset, output);
-                    let right_address =
-                        self.offset_address(&format!("%v{}", right.0), offset, output);
+                    let left_address = self.offset_address(left_base, offset, output);
+                    let right_address = self.offset_address(right_base, offset, output);
                     let equal = self.emit_slot_equality(
                         span,
                         &left_address,
@@ -2392,23 +2420,131 @@ impl ModuleEmitter<'_> {
                     accumulated = next;
                 }
             }
+            Type::Vector(id) => {
+                let element = self.vector_layout(id, span)?.element;
+                accumulated = self.emit_vector_equality(
+                    span,
+                    left_base,
+                    right_base,
+                    element,
+                    output,
+                )?;
+            }
             _ => {
-                return Err(self.error(span, "aggregate comparison requires a struct or array"));
+                return Err(self.error(
+                    span,
+                    "aggregate comparison requires a struct, array, or vector",
+                ));
             }
         }
 
-        match operator {
-            IrBinaryOperator::Equal => {
-                writeln!(output, "\t%v{} =w copy {accumulated}", result.0)
-                    .expect("writing to a String cannot fail");
-            }
-            IrBinaryOperator::NotEqual => {
-                writeln!(output, "\t%v{} =w xor {accumulated}, 1", result.0)
-                    .expect("writing to a String cannot fail");
-            }
-            _ => return Err(self.error(span, "aggregate comparison must be equality")),
-        }
-        Ok(())
+        Ok(accumulated)
+    }
+
+    fn emit_vector_equality(
+        &mut self,
+        span: Span,
+        left_base: &str,
+        right_base: &str,
+        element: Type,
+        output: &mut String,
+    ) -> Result<String, CodegenError> {
+        let label_id = self.next_label_id;
+        self.next_label_id += 1;
+        let loop_label = format!("axle_vec_equal_{label_id}_loop");
+        let body_label = format!("axle_vec_equal_{label_id}_body");
+        let continue_label = format!("axle_vec_equal_{label_id}_continue");
+        let equal_label = format!("axle_vec_equal_{label_id}_equal");
+        let end_label = format!("axle_vec_equal_{label_id}_end");
+
+        let result_slot = self.fresh_scratch();
+        let index_slot = self.fresh_scratch();
+        let zero = self.fresh_scratch();
+        let left_length = self.fresh_scratch();
+        let right_length = self.fresh_scratch();
+        let same_length = self.fresh_scratch();
+        writeln!(output, "\t{result_slot} =l alloc4 4")
+            .expect("writing to a String cannot fail");
+        writeln!(output, "\tstorew 0, {result_slot}")
+            .expect("writing to a String cannot fail");
+        writeln!(output, "\t{index_slot} =l alloc8 8")
+            .expect("writing to a String cannot fail");
+        writeln!(output, "\t{zero} =l copy 0").expect("writing to a String cannot fail");
+        writeln!(output, "\tstorel {zero}, {index_slot}")
+            .expect("writing to a String cannot fail");
+        writeln!(
+            output,
+            "\t{left_length} =l call $axle_vec_len(l {left_base})"
+        )
+        .expect("writing to a String cannot fail");
+        writeln!(
+            output,
+            "\t{right_length} =l call $axle_vec_len(l {right_base})"
+        )
+        .expect("writing to a String cannot fail");
+        writeln!(
+            output,
+            "\t{same_length} =w ceql {left_length}, {right_length}"
+        )
+        .expect("writing to a String cannot fail");
+        writeln!(
+            output,
+            "\tjnz {same_length}, @{loop_label}, @{end_label}"
+        )
+        .expect("writing to a String cannot fail");
+
+        let index = self.fresh_scratch();
+        let condition = self.fresh_scratch();
+        writeln!(output, "@{loop_label}").expect("writing to a String cannot fail");
+        writeln!(output, "\t{index} =l loadl {index_slot}")
+            .expect("writing to a String cannot fail");
+        writeln!(output, "\t{condition} =w csltl {index}, {left_length}")
+            .expect("writing to a String cannot fail");
+        writeln!(
+            output,
+            "\tjnz {condition}, @{body_label}, @{equal_label}"
+        )
+        .expect("writing to a String cannot fail");
+
+        writeln!(output, "@{body_label}").expect("writing to a String cannot fail");
+        let left_slot = self.fresh_scratch();
+        let right_slot = self.fresh_scratch();
+        writeln!(
+            output,
+            "\t{left_slot} =l call $axle_vec_get(l {left_base}, l {index})"
+        )
+        .expect("writing to a String cannot fail");
+        writeln!(
+            output,
+            "\t{right_slot} =l call $axle_vec_get(l {right_base}, l {index})"
+        )
+        .expect("writing to a String cannot fail");
+        let element_equal =
+            self.emit_slot_equality(span, &left_slot, &right_slot, element, output)?;
+        writeln!(
+            output,
+            "\tjnz {element_equal}, @{continue_label}, @{end_label}"
+        )
+        .expect("writing to a String cannot fail");
+
+        writeln!(output, "@{continue_label}").expect("writing to a String cannot fail");
+        let next = self.fresh_scratch();
+        writeln!(output, "\t{next} =l add {index}, 1")
+            .expect("writing to a String cannot fail");
+        writeln!(output, "\tstorel {next}, {index_slot}")
+            .expect("writing to a String cannot fail");
+        writeln!(output, "\tjmp @{loop_label}").expect("writing to a String cannot fail");
+
+        writeln!(output, "@{equal_label}").expect("writing to a String cannot fail");
+        writeln!(output, "\tstorew 1, {result_slot}")
+            .expect("writing to a String cannot fail");
+        writeln!(output, "\tjmp @{end_label}").expect("writing to a String cannot fail");
+
+        writeln!(output, "@{end_label}").expect("writing to a String cannot fail");
+        let equal = self.fresh_scratch();
+        writeln!(output, "\t{equal} =w loadw {result_slot}")
+            .expect("writing to a String cannot fail");
+        Ok(equal)
     }
 
     fn emit_slot_equality(
@@ -2419,9 +2555,9 @@ impl ModuleEmitter<'_> {
         ty: Type,
         output: &mut String,
     ) -> Result<String, CodegenError> {
-        let equal = self.fresh_scratch();
         match ty {
             Type::Int => {
+                let equal = self.fresh_scratch();
                 let left = self.fresh_scratch();
                 let right = self.fresh_scratch();
                 writeln!(output, "\t{left} =l loadl {left_address}")
@@ -2430,8 +2566,10 @@ impl ModuleEmitter<'_> {
                     .expect("writing to a String cannot fail");
                 writeln!(output, "\t{equal} =w ceql {left}, {right}")
                     .expect("writing to a String cannot fail");
+                Ok(equal)
             }
             Type::Bool => {
+                let equal = self.fresh_scratch();
                 let left = self.fresh_scratch();
                 let right = self.fresh_scratch();
                 writeln!(output, "\t{left} =w loadw {left_address}")
@@ -2440,8 +2578,10 @@ impl ModuleEmitter<'_> {
                     .expect("writing to a String cannot fail");
                 writeln!(output, "\t{equal} =w ceqw {left}, {right}")
                     .expect("writing to a String cannot fail");
+                Ok(equal)
             }
             Type::String => {
+                let equal = self.fresh_scratch();
                 let left = self.fresh_scratch();
                 let right = self.fresh_scratch();
                 writeln!(output, "\t{left} =l loadl {left_address}")
@@ -2455,15 +2595,22 @@ impl ModuleEmitter<'_> {
                     "\t{equal} =w call $axle_string_equal(l {left_data}, l {left_length}, l {right_data}, l {right_length})"
                 )
                 .expect("writing to a String cannot fail");
+                Ok(equal)
             }
-            _ => {
-                return Err(self.error(
-                    span,
-                    "aggregate equality supports int, bool, and string values",
-                ));
+            Type::Struct(_) | Type::Array(_) | Type::Vector(_) => {
+                let left = self.fresh_scratch();
+                let right = self.fresh_scratch();
+                writeln!(output, "\t{left} =l loadl {left_address}")
+                    .expect("writing to a String cannot fail");
+                writeln!(output, "\t{right} =l loadl {right_address}")
+                    .expect("writing to a String cannot fail");
+                self.emit_aggregate_equality_value(span, &left, &right, ty, output)
             }
+            _ => Err(self.error(
+                span,
+                "aggregate equality supports int, bool, string, struct, array, and vector values",
+            )),
         }
-        Ok(equal)
     }
 
     fn offset_address(&mut self, base: &str, offset: u64, output: &mut String) -> String {
@@ -3621,6 +3768,36 @@ mod tests {
         assert!(output.contains("call $axle_string_equal"));
         assert!(output.contains("=w and"));
         assert!(output.contains("=w xor"));
+    }
+
+    #[test]
+    fn emits_vector_and_nested_equality_loops() {
+        let output = emit_source(
+            "struct Inner { value: int, flags: [bool; 2] }
+             struct Outer { inner: Inner, label: string }
+             fn main() -> int {
+                 let a = Outer {
+                     inner: Inner { value: 1, flags: [true, false] },
+                     label: \"x\"
+                 };
+                 let b = Outer {
+                     inner: Inner { value: 1, flags: [true, false] },
+                     label: \"x\"
+                 };
+                 print(a == b);
+                 let left = vec(1, 2);
+                 let right = vec(1, 2);
+                 print(left != right);
+                 return 0;
+             }",
+        )
+        .expect("vector and nested equality should emit QBE");
+
+        assert!(output.contains("call $axle_vec_len"));
+        assert!(output.contains("call $axle_vec_get"));
+        assert!(output.contains("@axle_vec_equal_0_loop"));
+        assert!(output.contains("=w ceql"));
+        assert!(output.contains("call $axle_string_equal"));
     }
 
     #[test]

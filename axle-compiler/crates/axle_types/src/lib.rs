@@ -2463,10 +2463,19 @@ mod tests {
                  print(flags == flags);
                  let names = [\"Axle\", \"Lang\"];
                  print(names == names);
+
+                 let numbers = vec(1, 2, 3);
+                 let copy = vec(1, 2, 3);
+                 print(numbers == copy);
+                 print(numbers != copy);
+                 let nested = vec(vec(1), vec(2));
+                 print(nested == nested);
+                 let points = vec(a, b);
+                 print(points == points);
                  return 0;
              }",
         )
-        .expect("struct and array equality should type-check");
+        .expect("struct, array, and vector equality should type-check");
     }
 
     #[test]
