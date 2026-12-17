@@ -679,7 +679,8 @@ fn build_file(path: &str, output: Option<&str>) -> ExitCode {
     };
 
     let output_path = output.map_or_else(|| default_output_path(path), PathBuf::from);
-    match link_native_modules(&qbe_modules, &output_path) {
+    let cache_root = build_cache_root(path, &output_path);
+    match link_native_modules(&qbe_modules, &output_path, &cache_root) {
         Ok(()) => {
             println!("Built {}", output_path.display());
             ExitCode::SUCCESS
@@ -713,11 +714,108 @@ fn default_output_path(source_path: &str) -> PathBuf {
     directory.join(stem)
 }
 
-fn link_native_modules(qbe_modules: &[String], output_path: &Path) -> Result<(), String> {
+fn build_cache_root(source_path: &str, output_path: &Path) -> PathBuf {
+    let path = Path::new(source_path);
+    let package_root = if path.is_dir() {
+        Some(path.to_path_buf())
+    } else if path.file_name().is_some_and(|name| name == "axle.toml") {
+        path.parent().map(Path::to_path_buf)
+    } else {
+        None
+    };
+    if let Some(root) = package_root {
+        return root.join("target").join("axle-cache");
+    }
+    let absolute = if output_path.is_absolute() {
+        output_path.to_path_buf()
+    } else {
+        env::current_dir()
+            .unwrap_or_default()
+            .join(output_path)
+    };
+    let mut hash = 0xcbf29ce484222325_u64;
+    for byte in absolute.to_string_lossy().bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    env::temp_dir()
+        .join("axle-cache")
+        .join(format!("{hash:016x}"))
+}
+
+fn module_cache_key(module: &str, qbe: &str) -> u64 {
+    let mut hash = 0xcbf29ce484222325_u64;
+    for bytes in [
+        b"axle-qbe-cache-v1".as_slice(),
+        module.as_bytes(),
+        b"\0".as_slice(),
+        qbe.as_bytes(),
+        b"\0amd64_sysv".as_slice(),
+    ] {
+        for byte in bytes {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+    }
+    hash
+}
+
+fn compile_module_assembly(
+    cache_root: Option<&Path>,
+    cache_key: u64,
+    module: &str,
+    qbe: &str,
+    directory: &Path,
+    index: usize,
+) -> Result<PathBuf, String> {
+    let cached_path = cache_root.map(|root| root.join(format!("{cache_key:016x}.s")));
+    if let Some(path) = &cached_path {
+        if fs::metadata(path).is_ok_and(|metadata| metadata.len() > 0) {
+            return Ok(path.clone());
+        }
+    }
+    let il_path = directory.join(format!("module_{index}.ssa"));
+    let assembly_path = directory.join(format!("module_{index}.s"));
+    fs::write(&il_path, module)
+        .map_err(|error| format!("could not write temporary QBE IL: {error}"))?;
+    run_tool(
+        qbe,
+        &[
+            "-t".to_owned(),
+            "amd64_sysv".to_owned(),
+            "-o".to_owned(),
+            assembly_path.display().to_string(),
+            il_path.display().to_string(),
+        ],
+    )
+    .map_err(|error| format!("{error}\ninstall QBE or set AXLE_QBE"))?;
+    if let (Some(root), Some(cached)) = (cache_root, cached_path) {
+        if fs::create_dir_all(root).is_ok() {
+            let staging = root.join(format!("{cache_key:016x}.{}.tmp", std::process::id()));
+            if fs::copy(&assembly_path, &staging).is_ok()
+                && fs::rename(&staging, &cached).is_err()
+            {
+                let _ = fs::remove_file(&staging);
+            }
+        }
+    }
+    Ok(assembly_path)
+}
+
+fn link_native_modules(
+    qbe_modules: &[String],
+    output_path: &Path,
+    cache_root: &Path,
+) -> Result<(), String> {
     let qbe = env::var("AXLE_QBE").unwrap_or_else(|_| "qbe".to_owned());
     let compiler = env::var("AXLE_CC")
         .or_else(|_| env::var("CC"))
         .unwrap_or_else(|_| "cc".to_owned());
+    let cache_root = if env::var_os("AXLE_NO_CACHE").is_some() {
+        None
+    } else {
+        Some(cache_root)
+    };
 
     let directory = build_temp_directory()?;
     let runtime_path = directory.join("axle_runtime.c");
@@ -758,21 +856,15 @@ fn link_native_modules(qbe_modules: &[String], output_path: &Path) -> Result<(),
             if !contains_code {
                 continue;
             }
-            let il_path = directory.join(format!("module_{index}.ssa"));
-            let assembly_path = directory.join(format!("module_{index}.s"));
-            fs::write(&il_path, module)
-                .map_err(|error| format!("could not write temporary QBE IL: {error}"))?;
-            run_tool(
+            let cache_key = module_cache_key(module, &qbe);
+            let assembly_path = compile_module_assembly(
+                cache_root,
+                cache_key,
+                module,
                 &qbe,
-                &[
-                    "-t".to_owned(),
-                    "amd64_sysv".to_owned(),
-                    "-o".to_owned(),
-                    assembly_path.display().to_string(),
-                    il_path.display().to_string(),
-                ],
-            )
-            .map_err(|error| format!("{error}\ninstall QBE or set AXLE_QBE"))?;
+                &directory,
+                index,
+            )?;
             compiler_arguments.push(assembly_path.display().to_string());
             assembly_count += 1;
         }
@@ -1560,23 +1652,23 @@ fn execute_case(
         .map_err(|error| format!("could not write '{}': {error}", stdlib_header.display()))?;
 
     let mut compiler_arguments = Vec::new();
+    let cache_root = if env::var_os("AXLE_NO_CACHE").is_some() {
+        None
+    } else {
+        Some(env::temp_dir().join("axle-cache"))
+    };
     for (index, module) in qbe_modules.iter().enumerate() {
         if !module.contains("function ") && !module.contains("data ") {
             continue;
         }
-        let ssa = directory.join(format!("module_{index}.ssa"));
-        let asm = directory.join(format!("module_{index}.s"));
-        fs::write(&ssa, module)
-            .map_err(|error| format!("could not write '{}': {error}", ssa.display()))?;
-        run_tool(
+        let cache_key = module_cache_key(module, qbe_bin);
+        let asm = compile_module_assembly(
+            cache_root.as_deref(),
+            cache_key,
+            module,
             qbe_bin,
-            &[
-                "-t".to_owned(),
-                "amd64_sysv".to_owned(),
-                "-o".to_owned(),
-                asm.display().to_string(),
-                ssa.display().to_string(),
-            ],
+            directory,
+            index,
         )?;
         compiler_arguments.push(asm.display().to_string());
     }
@@ -1712,6 +1804,82 @@ mod tests {
         assert!(formatted.contains("fn main() -> int"));
         assert!(formatted.contains("    return 0;\n"));
         assert!(formatted.contains("}\n"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn caches_module_assembly_and_reuses_it() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory =
+            temp_directory(Path::new("assembly-cache")).expect("test directory should be created");
+        let cache_root = directory.join("cache");
+        let count_file = directory.join("invocations");
+        let script = directory.join("fake-qbe.sh");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\n\
+                 echo run >> \"{}\"\n\
+                 out=\"\"\n\
+                 prev=\"\"\n\
+                 for arg in \"$@\"; do\n\
+                 \x20 if [ \"$prev\" = \"-o\" ]; then out=\"$arg\"; fi\n\
+                 \x20 prev=\"$arg\"\n\
+                 done\n\
+                 printf 'fake assembly\\n' > \"$out\"\n",
+                count_file.display()
+            ),
+        )
+        .expect("fake QBE script should be written");
+        let mut permissions = fs::metadata(&script)
+            .expect("fake QBE metadata should exist")
+            .permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&script, permissions).expect("fake QBE should be executable");
+
+        let qbe = script.display().to_string();
+        let key = module_cache_key("module il", &qbe);
+        assert_eq!(key, module_cache_key("module il", &qbe));
+        assert_ne!(key, module_cache_key("different il", &qbe));
+        let work = directory.join("work");
+        fs::create_dir_all(&work).expect("work directory should be created");
+
+        let first =
+            compile_module_assembly(Some(&cache_root), key, "module il", &qbe, &work, 0)
+                .expect("first module compile should succeed");
+        let second =
+            compile_module_assembly(Some(&cache_root), key, "module il", &qbe, &work, 0)
+                .expect("second module compile should succeed");
+        let cached = cache_root.join(format!("{key:016x}.s"));
+        assert_eq!(second, cached);
+        assert_eq!(
+            fs::read_to_string(&first).expect("first assembly should be readable"),
+            "fake assembly\n"
+        );
+        assert_eq!(
+            fs::read_to_string(&cached).expect("cached assembly should be readable"),
+            "fake assembly\n"
+        );
+        assert_eq!(
+            fs::read_to_string(&count_file)
+                .expect("invocation log should be readable")
+                .lines()
+                .count(),
+            1
+        );
+
+        compile_module_assembly(None, key, "module il", &qbe, &work, 1)
+            .expect("uncached module compile should succeed");
+        assert_eq!(
+            fs::read_to_string(&count_file)
+                .expect("invocation log should be readable")
+                .lines()
+                .count(),
+            2
+        );
+
+        fs::remove_dir_all(&directory).expect("temporary cache test directory should be removed");
     }
 
     #[test]

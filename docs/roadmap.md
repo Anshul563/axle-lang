@@ -30,8 +30,9 @@ work.
 - Packages use `axle.toml`, `src/main.axl`, and `src/lib.axl`. Local path
   dependencies resolve by package name.
 - Native builds emit a QBE unit and assembly file per source module, then link
-  them. Registry dependencies, version constraints, and incremental artifact
-  caching remain future package-manager work.
+  them. Generated assembly is cached by module IL and reused across builds.
+  Registry dependencies and version constraints remain future package-manager
+  work.
 
 ## Phase 3 — Runtime and memory
 
@@ -106,7 +107,9 @@ pipeline stays sound:
 
 - Package dependencies are local filesystem paths only; there is no registry,
   lockfile, semantic versioning, or package download command.
-- Separate compilation currently creates per-module QBE and assembly units for
-  each build. It does not cache or reuse compiled artifacts across builds.
+- Separate compilation emits per-module QBE and assembly units. Package builds
+  cache generated assembly under `target/axle-cache` by module IL hash, and
+  standalone builds use a per-output directory under the system temp directory.
+  Set `AXLE_NO_CACHE` to bypass the cache.
 - Package entry points are conventional: `src/main.axl` for executables and
   `src/lib.axl` for libraries.

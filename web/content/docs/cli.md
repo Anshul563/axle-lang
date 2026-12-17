@@ -60,6 +60,12 @@ There is no `axle run` command in v0.1.0. Run the generated executable
 directly. A successful build requires `qbe` and `cc` (or configured
 alternatives).
 
+Generated assembly is cached per source module by a hash of its QBE IL.
+Package builds store cached units in `target/axle-cache`; standalone file
+builds use a per-output cache directory under the system temp directory.
+Changing a module recompiles only the affected unit, and `AXLE_NO_CACHE=1`
+forces a full QBE compile.
+
 ## Test directories
 
 `axle test` accepts a directory, not an individual `.axl` file. A test case
@@ -86,6 +92,7 @@ static checks and report cases as `ok (static only)`.
 | `AXLE_OPT` | Numeric optimization level passed to the C compiler |
 | `AXLE_DEBUG` | Enables debug information for linked native output |
 | `AXLE_TARGET` | Optional target selector; currently accepts `x86_64-linux` |
+| `AXLE_NO_CACHE` | Bypass the per-module assembly cache and recompile with QBE |
 
 `axle build <path> --debug` selects debug settings. `axle build <path>
 --release` selects optimization level 2. These flags currently use the
