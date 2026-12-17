@@ -1,0 +1,70 @@
+struct Inner {
+    value: int,
+    flags: [bool; 2],
+    scores: [int; 2],
+}
+
+struct Outer {
+    inner: Inner,
+    cells: [Inner; 2],
+    matrix: [[int; 2]; 2],
+}
+
+fn main() -> int {
+    let inner = Inner { value: 1, flags: [false, false], scores: [1, 2] };
+    let outer = Outer {
+        inner: inner,
+        cells: [
+            Inner { value: 10, flags: [true, false], scores: [3, 4] },
+            Inner { value: 20, flags: [false, true], scores: [5, 6] }
+        ],
+        matrix: [[1, 2], [3, 4]]
+    };
+    outer.inner.value = 7;
+    outer.inner.flags[1] = true;
+    outer.inner.scores[0] = 9;
+    outer.cells[1].value = 21;
+    outer.cells[0].flags[0] = false;
+    outer.cells[1].scores[1] = 8;
+    outer.matrix[1][0] = 30;
+    print(inner.value);
+    print(outer.inner);
+    print(outer.cells);
+    print(outer.matrix);
+
+    let items = vec(
+        Inner { value: 1, flags: [false, false], scores: [0, 0] },
+        Inner { value: 2, flags: [true, true], scores: [1, 1] }
+    );
+    items[1].value = 22;
+    items[0].flags[0] = true;
+    print(items);
+    items[1] = Inner { value: 3, flags: [false, true], scores: [7, 8] };
+    print(items[1].value);
+
+    let rows = vec([1, 2], [3, 4]);
+    rows[1][0] = 9;
+    print(rows);
+
+    let grid = vec(vec(1, 2), vec(3, 4));
+    grid[0][1] = 8;
+    print(grid);
+
+    let vectors = vec(vec(1), vec(2));
+    vectors[1] = vec(5, 6);
+    vectors[1][0] = 7;
+    print(vectors);
+
+    let index = 1;
+    let indices = [0, 1];
+    outer.cells[index].scores[indices[0]] = 44;
+    print(outer.cells[1].scores[0]);
+
+    let replacement = Inner { value: 100, flags: [true, true], scores: [50, 60] };
+    outer.cells[0] = replacement;
+    replacement.value = 999;
+    print(outer.cells[0].value);
+    outer.cells[0].value = 55;
+    print(replacement.value);
+    return 0;
+}

@@ -1,6 +1,6 @@
 use axle_ir::{
-    IrBinaryOperator, IrExpr, IrExprKind, IrFunction, IrProgram, IrStatement, IrStatementKind,
-    IrUnaryOperator, ServiceBuiltin, TaskBuiltin,
+    IrAssignmentAccess, IrBinaryOperator, IrExpr, IrExprKind, IrFunction, IrProgram, IrStatement,
+    IrStatementKind, IrUnaryOperator, ServiceBuiltin, TaskBuiltin,
 };
 use axle_parser::Span;
 use axle_types::{ArrayId, FunctionId, LocalId, StructId, TaskId, Type, VectorId};
@@ -583,6 +583,95 @@ impl FunctionBuilder {
                     statement.span,
                 )?;
             }
+            IrStatementKind::PathAssignment {
+                local,
+                accesses,
+                value,
+            } => {
+                if accesses.is_empty() {
+                    return Err(CfgError {
+                        span: statement.span,
+                        message: "path assignment has no accesses",
+                    });
+                }
+                let mut current = self.require_local(*local, statement.span)?;
+                let initial = self.fresh_value();
+                self.emit(
+                    InstructionKind::LoadLocal {
+                        result: initial,
+                        local: *local,
+                        ty: current,
+                    },
+                    statement.span,
+                )?;
+                let mut base = initial;
+                for (position, access) in accesses.iter().enumerate() {
+                    let is_last = position + 1 == accesses.len();
+                    match access {
+                        IrAssignmentAccess::Field { field, ty } => {
+                            if !matches!(current, Type::Struct(_)) {
+                                return Err(CfgError {
+                                    span: statement.span,
+                                    message: "field assignment base is not a struct",
+                                });
+                            }
+                            if is_last {
+                                let value = self.lower_expression(value)?;
+                                self.emit(
+                                    InstructionKind::StoreField {
+                                        base,
+                                        field: *field,
+                                        value,
+                                    },
+                                    statement.span,
+                                )?;
+                            } else {
+                                let result = self.fresh_value();
+                                self.emit(
+                                    InstructionKind::LoadField {
+                                        result,
+                                        base,
+                                        field: *field,
+                                        ty: *ty,
+                                    },
+                                    statement.span,
+                                )?;
+                                base = result;
+                                current = *ty;
+                            }
+                        }
+                        IrAssignmentAccess::Index { index, ty } => {
+                            if !matches!(current, Type::Array(_) | Type::Vector(_)) {
+                                return Err(CfgError {
+                                    span: statement.span,
+                                    message: "index assignment base is not an array or vector",
+                                });
+                            }
+                            let index = self.lower_expression(index)?;
+                            if is_last {
+                                let value = self.lower_expression(value)?;
+                                self.emit(
+                                    InstructionKind::StoreIndex { base, index, value },
+                                    statement.span,
+                                )?;
+                            } else {
+                                let result = self.fresh_value();
+                                self.emit(
+                                    InstructionKind::LoadIndex {
+                                        result,
+                                        base,
+                                        index,
+                                        ty: *ty,
+                                    },
+                                    statement.span,
+                                )?;
+                                base = result;
+                                current = *ty;
+                            }
+                        }
+                    }
+                }
+            }
             IrStatementKind::Print { value } => {
                 let value = self.lower_expression(value)?;
                 self.emit(InstructionKind::Print { value }, statement.span)?;
@@ -1153,6 +1242,46 @@ mod tests {
             .filter(|block| matches!(block.terminator, Terminator::Branch { .. }))
             .count();
         assert_eq!(branch_count, 3);
+    }
+
+    #[test]
+    fn lowers_nested_assignment_paths_through_loads_and_stores() {
+        let cfg = lower_source(
+            "struct Inner { value: int }
+             struct Outer { inner: Inner, cells: [Inner; 2] }
+             fn main() -> int {
+                 let outer = Outer {
+                     inner: Inner { value: 1 },
+                     cells: [Inner { value: 2 }, Inner { value: 3 }]
+                 };
+                 outer.cells[1].value = 5;
+                 return 0;
+             }",
+        );
+        let instructions: Vec<_> = cfg.functions[0]
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instructions)
+            .collect();
+        assert!(instructions.iter().any(|instruction| matches!(
+            instruction.kind,
+            InstructionKind::LoadField {
+                field: 1,
+                ty: Type::Array(_),
+                ..
+            }
+        )));
+        assert!(instructions.iter().any(|instruction| matches!(
+            instruction.kind,
+            InstructionKind::LoadIndex {
+                ty: Type::Struct(_),
+                ..
+            }
+        )));
+        assert!(instructions.iter().any(|instruction| matches!(
+            instruction.kind,
+            InstructionKind::StoreField { field: 0, .. }
+        )));
     }
 
     #[test]

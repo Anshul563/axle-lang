@@ -1,6 +1,6 @@
 use axle_parser::{
-    BinaryOperator, Block, Expr, ExprKind, Program, Span, Statement, StatementKind, TypeRef,
-    UnaryOperator,
+    AssignmentAccess, BinaryOperator, Block, Expr, ExprKind, Program, Span, Statement, StatementKind,
+    TypeRef, UnaryOperator,
 };
 use axle_types::{
     ArrayId, Builtin, FunctionId, LocalId, StructId, SymbolId, TaskId, Type, TypeInfo, VectorId,
@@ -100,6 +100,11 @@ pub enum IrStatementKind {
         index: IrExpr,
         value: IrExpr,
     },
+    PathAssignment {
+        local: LocalId,
+        accesses: Vec<IrAssignmentAccess>,
+        value: IrExpr,
+    },
     Print {
         value: IrExpr,
     },
@@ -117,6 +122,18 @@ pub enum IrStatementKind {
     },
     Expression {
         expression: IrExpr,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IrAssignmentAccess {
+    Field {
+        field: usize,
+        ty: Type,
+    },
+    Index {
+        index: IrExpr,
+        ty: Type,
     },
 }
 
@@ -424,6 +441,27 @@ fn lower_statement(statement: &Statement, type_info: &TypeInfo) -> Result<IrStat
             index: lower_expression(index, type_info)?,
             value: lower_expression(value, type_info)?,
         },
+        StatementKind::PathAssignment {
+            base,
+            accesses,
+            value,
+        } => {
+            let local = local_id(type_info, *base)?;
+            let base_type = type_info
+                .expression_types
+                .get(base)
+                .copied()
+                .ok_or(LowerError {
+                    span: *base,
+                    message: "missing assignment target type",
+                })?;
+            let accesses = lower_assignment_accesses(accesses, base_type, type_info)?;
+            IrStatementKind::PathAssignment {
+                local,
+                accesses,
+                value: lower_expression(value, type_info)?,
+            }
+        }
         StatementKind::Print { value } => IrStatementKind::Print {
             value: lower_expression(value, type_info)?,
         },
@@ -454,6 +492,54 @@ fn lower_statement(statement: &Statement, type_info: &TypeInfo) -> Result<IrStat
         kind,
         span: statement.span,
     })
+}
+
+fn lower_assignment_accesses(
+    accesses: &[AssignmentAccess],
+    base_type: Type,
+    type_info: &TypeInfo,
+) -> Result<Vec<IrAssignmentAccess>, LowerError> {
+    let mut current = base_type;
+    let mut lowered = Vec::with_capacity(accesses.len());
+    for access in accesses {
+        match access {
+            AssignmentAccess::Field(field) => {
+                let (struct_id, field_index) = field_resolution(type_info, *field)?;
+                let field_type = type_info
+                    .structs
+                    .get(struct_id.0)
+                    .and_then(|definition| definition.fields.get(field_index))
+                    .map(|definition| definition.ty)
+                    .ok_or(LowerError {
+                        span: *field,
+                        message: "missing struct field type",
+                    })?;
+                lowered.push(IrAssignmentAccess::Field {
+                    field: field_index,
+                    ty: field_type,
+                });
+                current = field_type;
+            }
+            AssignmentAccess::Index(index) => {
+                let lowered_index = lower_expression(index, type_info)?;
+                let element_type = match current {
+                    Type::Array(id) => type_info.arrays.get(id.0).map(|array| array.element),
+                    Type::Vector(id) => type_info.vectors.get(id.0).map(|vector| vector.element),
+                    _ => None,
+                }
+                .ok_or(LowerError {
+                    span: index.span,
+                    message: "index assignment base is not an array or vector",
+                })?;
+                lowered.push(IrAssignmentAccess::Index {
+                    index: lowered_index,
+                    ty: element_type,
+                });
+                current = element_type;
+            }
+        }
+    }
+    Ok(lowered)
 }
 
 fn lower_expression(expression: &Expr, type_info: &TypeInfo) -> Result<IrExpr, LowerError> {
@@ -1052,6 +1138,53 @@ mod tests {
         else {
             panic!("expected an index return value");
         };
+    }
+
+    #[test]
+    fn lowers_nested_assignment_paths() {
+        let ir = lower_source(
+            "struct Inner { value: int }
+             struct Outer { inner: Inner, cells: [Inner; 2] }
+             fn main() -> int {
+                 let outer = Outer {
+                     inner: Inner { value: 1 },
+                     cells: [Inner { value: 2 }, Inner { value: 3 }]
+                 };
+                 outer.cells[1].value = 5;
+                 return 0;
+             }",
+        );
+
+        let statements = &ir.functions[0].body.statements;
+        let IrStatementKind::PathAssignment {
+            local,
+            accesses,
+            value,
+        } = &statements[1].kind
+        else {
+            panic!("expected a path assignment");
+        };
+        assert_eq!(*local, LocalId(0));
+        assert_eq!(accesses.len(), 3);
+        assert!(matches!(
+            accesses[0],
+            IrAssignmentAccess::Field { field: 1, ty: Type::Array(_) }
+        ));
+        assert!(matches!(
+            accesses[1],
+            IrAssignmentAccess::Index {
+                ty: Type::Struct(_),
+                ..
+            }
+        ));
+        assert!(matches!(
+            accesses[2],
+            IrAssignmentAccess::Field {
+                field: 0,
+                ty: Type::Int
+            }
+        ));
+        assert_eq!(value.ty, Type::Int);
     }
 
     #[test]

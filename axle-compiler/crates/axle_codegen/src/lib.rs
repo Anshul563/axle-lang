@@ -3543,6 +3543,27 @@ mod tests {
     }
 
     #[test]
+    fn emits_nested_lvalue_assignment_loads_and_stores() {
+        let output = emit_source(
+            "struct Inner { value: int }
+             struct Outer { inner: Inner, cells: [Inner; 2] }
+             fn main() -> int {
+                 let outer = Outer {
+                     inner: Inner { value: 1 },
+                     cells: [Inner { value: 2 }, Inner { value: 3 }]
+                 };
+                 outer.cells[1].value = 5;
+                 return outer.cells[1].value;
+             }",
+        )
+        .expect("nested lvalue assignments should emit QBE");
+
+        assert!(output.contains("call $axle_check_bounds"));
+        assert!(output.contains("=l loadl"));
+        assert!(output.contains("storel"));
+    }
+
+    #[test]
     fn emits_array_storage_literals_and_index_access() {
         let output = emit_source(
             "fn main() -> int {

@@ -8,9 +8,9 @@ work.
 ## Phase 1 — Data model
 
 - **Structs**: nested flat and aggregate fields, field access, literals,
-  assignment, copy semantics, deep equality, printing, and value parameters and
-  returns are done. Nested aggregate storage is deep-copied, so copied values
-  never alias their source.
+  assignment, nested field/index lvalue assignment, copy semantics, deep
+  equality, printing, and value parameters and returns are done. Nested
+  aggregate storage is deep-copied, so copied values never alias their source.
 - **Arrays**: fixed-size arrays, arrays of structs, arrays of fixed arrays,
   indexing, copy semantics, and value parameters and returns are done.
   Growable `vec<T>` values are backed by the runtime allocator.
@@ -90,6 +90,10 @@ pipeline stays sound:
 - Structs are values: assignment and `let` copy the fields.
 - Structs work as locals, field reads, field writes, parameters, and returns.
   Parameters and returns copy the record.
+- Assignments can chain field and index accesses through nested structs, fixed
+  arrays, and vectors (`a.b.c = v`, `a.b[i].c = v`, `rows[i][j] = v`). The
+  final store uses the same bounds checks and aggregate deep-copy semantics as
+  single-step field and index assignment.
 - Nested struct and array storage is deep-copied on assignment, literal
   construction, field and index writes, parameter passing, returns, and vector
   insertion.

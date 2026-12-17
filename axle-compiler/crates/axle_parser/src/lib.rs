@@ -127,6 +127,11 @@ pub enum StatementKind {
         index: Expr,
         value: Expr,
     },
+    PathAssignment {
+        base: Span,
+        accesses: Vec<AssignmentAccess>,
+        value: Expr,
+    },
     Print {
         value: Expr,
     },
@@ -145,6 +150,12 @@ pub enum StatementKind {
     Expression {
         expression: Expr,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AssignmentAccess {
+    Field(Span),
+    Index(Expr),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -549,14 +560,7 @@ impl<'a> Parser<'a> {
             TokenKind::Identifier if self.peek_token(1).kind == TokenKind::Equal => {
                 self.parse_assignment()
             }
-            TokenKind::Identifier
-                if self.peek_token(1).kind == TokenKind::Dot
-                    && self.peek_token(2).kind == TokenKind::Identifier
-                    && self.peek_token(3).kind == TokenKind::Equal =>
-            {
-                self.parse_field_assignment()
-            }
-            TokenKind::Identifier if self.index_assignment_ahead() => self.parse_index_assignment(),
+            TokenKind::Identifier if self.path_assignment_ahead() => self.parse_path_assignment(),
             _ => self.parse_expression_statement(),
         }
     }
@@ -594,62 +598,93 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_field_assignment(&mut self) -> Result<Statement, ParseError> {
-        let base = self.expect(TokenKind::Identifier, "binding name")?;
-        self.expect(TokenKind::Dot, "`.`")?;
-        let field = self.expect(TokenKind::Identifier, "field name")?;
-        self.expect(TokenKind::Equal, "`=`")?;
-        let value = self.parse_expression()?;
-        let end = self.expect(TokenKind::Semicolon, "`;`")?;
-        Ok(Statement {
-            span: Span::cover(token_span(&base), token_span(&end)),
-            kind: StatementKind::FieldAssignment {
-                base: token_span(&base),
-                field: token_span(&field),
-                value,
-            },
-        })
-    }
-
-    fn parse_index_assignment(&mut self) -> Result<Statement, ParseError> {
+    fn parse_path_assignment(&mut self) -> Result<Statement, ParseError> {
         let base = self.expect(TokenKind::Identifier, "binding name")?;
         let start = token_span(&base);
-        self.expect(TokenKind::LeftBracket, "`[`")?;
-        let index = self.parse_expression()?;
-        self.expect(TokenKind::RightBracket, "`]`")?;
+        let mut accesses = Vec::new();
+        while matches!(
+            self.current_token().kind,
+            TokenKind::Dot | TokenKind::LeftBracket
+        ) {
+            if self.take_if(TokenKind::Dot) {
+                let field = self.expect(TokenKind::Identifier, "field name")?;
+                accesses.push(AssignmentAccess::Field(token_span(&field)));
+            } else {
+                self.expect(TokenKind::LeftBracket, "`[`")?;
+                let index = self.parse_expression()?;
+                self.expect(TokenKind::RightBracket, "`]`")?;
+                accesses.push(AssignmentAccess::Index(index));
+            }
+        }
         self.expect(TokenKind::Equal, "`=`")?;
         let value = self.parse_expression()?;
         let end = self.expect(TokenKind::Semicolon, "`;`")?;
+        let kind = if accesses.len() == 1 {
+            match accesses.pop().expect("one access exists") {
+                AssignmentAccess::Field(field) => StatementKind::FieldAssignment {
+                    base: start,
+                    field,
+                    value,
+                },
+                AssignmentAccess::Index(index) => StatementKind::IndexAssignment {
+                    base: start,
+                    index,
+                    value,
+                },
+            }
+        } else {
+            StatementKind::PathAssignment {
+                base: start,
+                accesses,
+                value,
+            }
+        };
         Ok(Statement {
             span: Span::cover(start, token_span(&end)),
-            kind: StatementKind::IndexAssignment {
-                base: start,
-                index,
-                value,
-            },
+            kind,
         })
     }
 
-    fn index_assignment_ahead(&self) -> bool {
-        if self.peek_token(1).kind != TokenKind::LeftBracket {
+    fn path_assignment_ahead(&self) -> bool {
+        if !matches!(
+            self.peek_token(1).kind,
+            TokenKind::Dot | TokenKind::LeftBracket
+        ) {
             return false;
         }
 
-        let mut depth = 0usize;
         let mut distance = 1usize;
         loop {
             match self.peek_token(distance).kind {
-                TokenKind::LeftBracket => depth += 1,
-                TokenKind::RightBracket => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return self.peek_token(distance + 1).kind == TokenKind::Equal;
+                TokenKind::Dot => {
+                    if self.peek_token(distance + 1).kind != TokenKind::Identifier {
+                        return false;
+                    }
+                    distance += 2;
+                }
+                TokenKind::LeftBracket => {
+                    let mut depth = 0usize;
+                    loop {
+                        match self.peek_token(distance).kind {
+                            TokenKind::LeftBracket => {
+                                depth += 1;
+                                distance += 1;
+                            }
+                            TokenKind::RightBracket => {
+                                depth -= 1;
+                                distance += 1;
+                                if depth == 0 {
+                                    break;
+                                }
+                            }
+                            TokenKind::Eof => return false,
+                            _ => distance += 1,
+                        }
                     }
                 }
-                TokenKind::Eof => return false,
-                _ => {}
+                TokenKind::Equal => return true,
+                _ => return false,
             }
-            distance += 1;
         }
     }
 
@@ -1049,7 +1084,7 @@ fn binary_operator(kind: TokenKind) -> BinaryOperator {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse, BinaryOperator, ExprKind, ParseErrorKind, StatementKind};
+    use super::{parse, AssignmentAccess, BinaryOperator, ExprKind, ParseErrorKind, StatementKind};
 
     #[test]
     fn parses_async_functions_and_await_expressions() {
@@ -1260,6 +1295,34 @@ mod tests {
             panic!("expected return statement");
         };
         assert!(matches!(value.kind, ExprKind::Index { .. }));
+    }
+
+    #[test]
+    fn parses_nested_lvalue_assignments() {
+        let program = parse(
+            "fn main() -> int {
+                 let a = 0;
+                 a.b[1].c[0] = 5;
+                 a[0][1] = 2;
+                 return 0;
+             }",
+        )
+        .unwrap();
+
+        let statements = &program.functions[0].body.statements;
+        let StatementKind::PathAssignment { accesses, .. } = &statements[1].kind else {
+            panic!("expected a path assignment");
+        };
+        assert!(matches!(accesses[0], AssignmentAccess::Field(_)));
+        assert!(matches!(accesses[1], AssignmentAccess::Index(_)));
+        assert!(matches!(accesses[2], AssignmentAccess::Field(_)));
+        assert!(matches!(accesses[3], AssignmentAccess::Index(_)));
+
+        let StatementKind::PathAssignment { accesses, .. } = &statements[2].kind else {
+            panic!("expected a path assignment");
+        };
+        assert!(matches!(accesses[0], AssignmentAccess::Index(_)));
+        assert!(matches!(accesses[1], AssignmentAccess::Index(_)));
     }
 
     #[test]

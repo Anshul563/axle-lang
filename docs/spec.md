@@ -34,9 +34,11 @@ modules, and printing.
 `let name = expression;` creates a mutable local binding. Its type is inferred
 from the initializer. `let name: type = expression;` declares the type
 explicitly. Reassign an existing local with `name = expression;`, a struct field
-with `name.field = expression;`, and an array element with
-`name[index] = expression;`. Statements end with `;`, including `return` and
-`print`.
+with `name.field = expression;`, and an array or vector element with
+`name[index] = expression;`. Field and index accesses can be chained to assign
+through nested storage, for example `outer.inner.flags[1] = true;`,
+`outer.cells[index].value = 7;`, or `rows[1][0] = 30;`. Statements end with
+`;`, including `return` and `print`.
 
 Functions are declared at the top level, have typed parameters and an explicit
 return type, and use `{ ... }` blocks. `if` and `while` conditions are enclosed
@@ -229,9 +231,10 @@ The grammar below is EBNF. Terminals in quotes are literal text; `IDENT`,
 may appear between tokens. Function calls are restricted to a named function,
 including a qualified name. After a qualified name, one token of lookahead
 distinguishes a call (`(`), struct literal (`{`), or variable reference. At the
-start of a statement, an `IDENT` followed by `=`, `.field =`, or `[index] =`
-is an assignment; otherwise it starts an expression statement. These
-distinctions use bounded lookahead and no token rewind.
+start of a statement, an `IDENT` followed by `=` or a chain of `.field` and
+`[index]` accesses ending in `=` is an assignment; otherwise it starts an
+expression statement. These distinctions use bounded lookahead and no token
+rewind.
 
 ```ebnf
 program          = { import_declaration | module_declaration
@@ -251,8 +254,7 @@ type             = "int" | "bool" | "string" | qualified_name
 block            = "{", { statement }, "}" ;
 statement        = let_statement
                  | assignment
-                 | field_assignment
-                 | index_assignment
+                 | lvalue_assignment
                  | print_statement
                  | if_statement
                  | while_statement
@@ -260,8 +262,8 @@ statement        = let_statement
                  | expression_statement ;
 let_statement    = "let", IDENT, [ ":", type ], "=", expression, ";" ;
 assignment       = IDENT, "=", expression, ";" ;
-field_assignment = IDENT, ".", IDENT, "=", expression, ";" ;
-index_assignment = IDENT, "[", expression, "]", "=", expression, ";" ;
+lvalue_assignment = IDENT, lvalue_access, { lvalue_access }, "=", expression, ";" ;
+lvalue_access    = ".", IDENT | "[", expression, "]" ;
 print_statement  = "print", "(", expression, ")", ";" ;
 if_statement     = "if", "(", expression, ")", block,
                    [ "else", block ] ;

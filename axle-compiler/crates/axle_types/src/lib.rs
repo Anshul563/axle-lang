@@ -1,6 +1,6 @@
 use axle_parser::{
-    BinaryOperator, Block, Expr, ExprKind, Function, Program, Span, Statement, StatementKind,
-    TypeKind, TypeRef, UnaryOperator,
+    AssignmentAccess, BinaryOperator, Block, Expr, ExprKind, Function, Program, Span, Statement,
+    StatementKind, TypeKind, TypeRef, UnaryOperator,
 };
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -691,6 +691,90 @@ impl<'a> Checker<'a> {
                         );
                     }
                 }
+            }
+            StatementKind::PathAssignment {
+                base,
+                accesses,
+                value,
+            } => {
+                let base_text = self.text(*base).to_owned();
+                let value_type = self.check_expression(value);
+                let Some(local) = self.find_local(&base_text) else {
+                    self.error(*base, format!("unknown local `{base_text}`"));
+                    return;
+                };
+                self.type_info
+                    .symbols
+                    .insert(*base, SymbolId::Local(local.id));
+                self.type_info.expression_types.insert(*base, local.ty);
+                let mut current = local.ty;
+                for access in accesses {
+                    match access {
+                        AssignmentAccess::Field(field) => {
+                            let Type::Struct(id) = current else {
+                                self.error(
+                                    *field,
+                                    format!(
+                                        "field assignment requires a struct, found {}",
+                                        self.type_text(current)
+                                    ),
+                                );
+                                return;
+                            };
+                            let fields = self.struct_fields(id);
+                            let field_name = self.text(*field).to_owned();
+                            match fields
+                                .iter()
+                                .position(|candidate| self.text(candidate.name) == field_name)
+                            {
+                                Some(index) => {
+                                    self.type_info.field_resolutions.insert(*field, (id, index));
+                                    current = fields[index].ty;
+                                }
+                                None => {
+                                    self.error(
+                                        *field,
+                                        format!(
+                                            "struct `{}` has no field `{field_name}`",
+                                            self.type_text(Type::Struct(id))
+                                        ),
+                                    );
+                                    return;
+                                }
+                            }
+                        }
+                        AssignmentAccess::Index(index) => {
+                            let index_type = self.check_expression(index);
+                            self.require_type(
+                                index_type,
+                                Type::Int,
+                                index.span,
+                                "array index",
+                            );
+                            current = match current {
+                                Type::Array(id) => match self.type_info.arrays.get(id.0) {
+                                    Some(array) => array.element,
+                                    None => return,
+                                },
+                                Type::Vector(id) => match self.type_info.vectors.get(id.0) {
+                                    Some(vector) => vector.element,
+                                    None => return,
+                                },
+                                other => {
+                                    self.error(
+                                        index.span,
+                                        format!(
+                                            "index assignment requires an array or vector, found {}",
+                                            self.type_text(other)
+                                        ),
+                                    );
+                                    return;
+                                }
+                            };
+                        }
+                    }
+                }
+                self.require_type(value_type, current, value.span, "assignment value");
             }
             StatementKind::Print { value } => {
                 self.check_expression(value);
@@ -2269,6 +2353,53 @@ mod tests {
         assert!(errors
             .iter()
             .any(|error| error.message.contains("no field `missing`")));
+    }
+
+    #[test]
+    fn checks_nested_lvalue_assignments() {
+        check_source(
+            "struct Inner { value: int, flags: [bool; 2] }
+             struct Outer { inner: Inner, cells: [Inner; 2] }
+             fn main() -> int {
+                 let outer = Outer {
+                     inner: Inner { value: 1, flags: [false, true] },
+                     cells: [
+                         Inner { value: 2, flags: [true, false] },
+                         Inner { value: 3, flags: [false, false] }
+                     ]
+                 };
+                 outer.inner.value = 2;
+                 outer.inner.flags[1] = false;
+                 outer.cells[0].value = 3;
+                 let rows = [[1, 2], [3, 4]];
+                 rows[1][0] = 5;
+                 let grid = vec(vec(1), vec(2));
+                 grid[0][0] = 4;
+                 return outer.cells[0].value;
+             }",
+        )
+        .expect("nested lvalue assignments should type-check");
+
+        let errors = check_source(
+            "struct Inner { value: int, text: string }
+             fn main() -> int {
+                 let inner = Inner { value: 1, text: \"a\" };
+                 inner.value.child = 2;
+                 inner.text[0] = 3;
+                 inner.value = true;
+                 return 0;
+             }",
+        )
+        .unwrap_err();
+        assert!(errors.iter().any(|error| error
+            .message
+            .contains("field assignment requires a struct, found int")));
+        assert!(errors.iter().any(|error| error
+            .message
+            .contains("index assignment requires an array or vector, found string")));
+        assert!(errors.iter().any(|error| error
+            .message
+            .contains("assignment value must be int, found bool")));
     }
 
     #[test]
