@@ -27,12 +27,9 @@ export default function Home() {
               <Link className="button button-lime" href="/docs">
                 Explore the language <span aria-hidden="true">→</span>
               </Link>
-              <a
-                className="button button-outline"
-                href="https://github.com/Anshul563/axle-lang/releases/tag/v0.1.0"
-              >
-                Get the Linux release
-              </a>
+              <Link className="button button-outline" href="/download">
+                Download Axle
+              </Link>
             </div>
             <p className="hero-footnote">Early prototype · Linux x86_64 release</p>
           </div>
@@ -92,7 +89,7 @@ export default function Home() {
             <p className="section-kicker">GET STARTED</p>
             <h2>Make something<br />real with Axle.</h2>
             <p className="getting-description">
-              Start with the language spec, then install the Linux compiler and
+              Start with the language spec, download the Linux installer, and
               build your first native program.
             </p>
             <Link className="text-link" href="/docs">

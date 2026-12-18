@@ -31,6 +31,7 @@ arena per request.
 - `examples/` — Sample `.axl` programs.
 - `stdlib/` — Planned standard library.
 - `tests/` — Language-level `.axl` cases run by `axle test`.
+- `install/` — Linux release installer scripts and tests.
 - `editor/` — Planned VS Code extension and syntax highlighting.
 
 ## Quick start
@@ -65,9 +66,18 @@ QBE executable path or `CC`/`AXLE_CC` to a custom C compiler; it defaults to
 `qbe` and `cc`. Without `-o`, a source file builds beside that file using its
 stem; a package builds to `target/<directory-name>` within the package.
 
-Prebuilt compiler releases are provided for Linux x86_64 (GNU/Linux). The
-compiler itself requires no QBE to run, but `axle build` needs QBE and a C
-compiler. Windows and macOS are not supported yet.
+Prebuilt compiler releases are provided for Linux x86_64 (GNU/Linux). Visit
+the [download page](https://axle-lang.vercel.app/download) or use the release
+installer (`install/axle-installer.sh`, published with each release) to detect
+the platform, verify the release checksum, install `axle` to `~/.local/bin`,
+and configure your shell PATH through a graphical wizard or terminal prompts.
+The compiler itself requires no QBE to run, but `axle build` needs QBE and a C
+compiler. Windows and macOS installers and binaries are not supported yet.
+
+```sh
+chmod +x axle-installer.sh
+./axle-installer.sh --gui
+```
 
 Packages use `axle.toml`, `src/main.axl` (or `src/lib.axl` for a library), and
 local path dependencies with optional semantic version constraints, resolved

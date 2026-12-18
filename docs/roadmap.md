@@ -71,6 +71,11 @@ work.
 - Package initialization, local dependency lockfiles, semantic version
   constraints, and transitive dependency validation/locking are implemented.
   Registry publishing/download remains.
+- Release distribution includes a checksum-verifying installer with a
+  `zenity`/`kdialog` graphical wizard, terminal fallback, automatic Linux
+  x86_64 detection, and shell PATH setup. A download page detects the
+  visitor's OS/architecture and links the matching release assets, while
+  explicitly reporting unsupported platforms.
 - A JSON-RPC language server skeleton and document formatter are implemented.
   VS Code syntax highlighting and language configuration are provided.
 - Debug symbols, `-g`, optimization levels (`AXLE_OPT`, `--debug`,

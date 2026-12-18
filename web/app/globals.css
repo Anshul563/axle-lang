@@ -956,3 +956,440 @@ a {
     transition-duration: 0.01ms !important;
   }
 }
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.button-ink {
+  background: var(--ink);
+  color: var(--white);
+}
+
+.button-ink:hover,
+.button-ink:focus-visible {
+  background: var(--lime);
+  color: var(--ink);
+}
+
+.button-ink-outline {
+  border: 1px solid #c4c9be;
+  color: var(--ink);
+}
+
+.button-ink-outline:hover,
+.button-ink-outline:focus-visible {
+  border-color: var(--ink);
+  background: #e9ebdf;
+}
+
+.download-page {
+  min-height: calc(100vh - 76px);
+  background: var(--paper);
+}
+
+.download-hero {
+  background-color: var(--ink);
+  background-image: linear-gradient(rgb(255 255 255 / 3%) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(255 255 255 / 3%) 1px, transparent 1px);
+  background-position: center center;
+  background-size: 56px 56px;
+  color: var(--white);
+}
+
+.download-hero-inner {
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 84px 7.1% 72px;
+}
+
+.download-hero .eyebrow {
+  color: #c0c6c1;
+}
+
+.download-hero h1 {
+  margin: 24px 0 20px;
+  font-size: clamp(3rem, 6vw, 5.4rem);
+  font-weight: 650;
+  letter-spacing: -0.08em;
+  line-height: 1;
+}
+
+.download-hero-copy {
+  max-width: 670px;
+  margin: 0;
+  color: #a9b0ad;
+  font-size: 1.02rem;
+  line-height: 1.75;
+}
+
+.download-hero-copy code {
+  background: rgb(255 255 255 / 10%);
+  padding: 0.08rem 0.3rem;
+  color: var(--lime);
+  font-size: 0.9em;
+}
+
+.download-detected-row {
+  display: flex;
+  max-width: 760px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 16px;
+  margin-top: 34px;
+  border-top: 1px solid rgb(255 255 255 / 12%);
+  padding-top: 22px;
+}
+
+.download-detected-label {
+  color: #7f8984;
+  font-family: var(--font-mono), monospace;
+  font-size: 0.64rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.download-detected-row strong {
+  font-size: 0.92rem;
+}
+
+.download-platform-select {
+  margin-left: auto;
+}
+
+.download-platform-select select {
+  min-height: 36px;
+  border: 1px solid #59605b;
+  background: #11161a;
+  padding: 0 10px;
+  color: var(--white);
+  font-family: var(--font-mono), monospace;
+  font-size: 0.72rem;
+}
+
+.download-body {
+  max-width: 1235px;
+  margin: 0 auto;
+  padding: 64px 0 100px;
+}
+
+.download-card {
+  border: 1px solid var(--line);
+  background: var(--white);
+  padding: 42px 46px;
+}
+
+.download-card-available {
+  border-top: 4px solid var(--lime);
+}
+
+.download-card-loading {
+  border-top: 4px solid var(--line);
+}
+
+.download-card-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 24px;
+}
+
+.download-card h2,
+.download-section-heading h2 {
+  margin: 14px 0 0;
+  font-size: clamp(1.8rem, 3vw, 2.7rem);
+  font-weight: 650;
+  letter-spacing: -0.06em;
+  line-height: 1.08;
+}
+
+.download-badge {
+  flex-shrink: 0;
+  border: 1px solid var(--lime);
+  background: #e7f5bd;
+  padding: 6px 10px;
+  color: #344020;
+  font-family: var(--font-mono), monospace;
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.download-badge-muted {
+  border-color: var(--line);
+  background: #f0f1eb;
+  color: #68716f;
+}
+
+.download-card-copy {
+  max-width: 770px;
+  margin: 20px 0 0;
+  color: #56605c;
+  font-size: 0.95rem;
+  line-height: 1.75;
+}
+
+.download-card-copy code,
+.download-fineprint code,
+.download-note-card p code {
+  background: #e8ebdf;
+  padding: 0.08rem 0.3rem;
+  color: #28321d;
+  font-size: 0.88em;
+}
+
+.download-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 28px;
+}
+
+.download-instructions {
+  display: grid;
+  grid-template-columns: 1.05fr 0.95fr;
+  gap: 40px;
+  margin-top: 38px;
+  border-top: 1px solid var(--line);
+  padding-top: 28px;
+}
+
+.download-step-label {
+  margin: 0 0 10px;
+  color: #65704f;
+  font-family: var(--font-mono), monospace;
+  font-size: 0.64rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.download-instructions pre,
+.download-code,
+.download-note-card pre {
+  overflow-x: auto;
+  margin: 0;
+  border-left: 3px solid var(--lime);
+  background: var(--ink);
+  padding: 18px 20px;
+  color: #e2e8e0;
+  font-family: var(--font-mono), monospace;
+  font-size: 0.75rem;
+  line-height: 1.9;
+}
+
+.download-instructions pre code,
+.download-code code,
+.download-note-card pre code {
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  font-size: inherit;
+}
+
+.download-code {
+  margin-top: 20px !important;
+}
+
+.download-checklist {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: #4f5956;
+  font-size: 0.87rem;
+  line-height: 1.55;
+}
+
+.download-checklist li {
+  position: relative;
+  padding-left: 20px;
+}
+
+.download-checklist li::before {
+  position: absolute;
+  top: 0.42em;
+  left: 0;
+  width: 7px;
+  height: 7px;
+  background: var(--lime);
+  content: "";
+}
+
+.download-fineprint {
+  margin: 28px 0 0;
+  color: #6c7671;
+  font-size: 0.78rem;
+  line-height: 1.7;
+}
+
+.download-fineprint a {
+  border-bottom: 1px solid #99a787;
+  color: #3c4a2a;
+}
+
+.download-fineprint a:hover,
+.download-fineprint a:focus-visible {
+  border-color: transparent;
+}
+
+.download-section {
+  margin-top: 64px;
+}
+
+.download-table-wrap {
+  margin-top: 22px;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+}
+
+.download-table {
+  width: 100%;
+  border-collapse: collapse;
+  background: var(--white);
+  text-align: left;
+  font-size: 0.87rem;
+}
+
+.download-table th,
+.download-table td {
+  border-bottom: 1px solid var(--line);
+  padding: 16px 20px;
+}
+
+.download-table th {
+  background: #e9ebdf;
+  color: #59634d;
+  font-family: var(--font-mono), monospace;
+  font-size: 0.62rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.download-table tr:last-child td {
+  border-bottom: 0;
+}
+
+.download-table td {
+  color: #4f5956;
+}
+
+.download-status {
+  display: inline-block;
+  border: 1px solid var(--line);
+  padding: 4px 8px;
+  color: #68716f;
+  font-family: var(--font-mono), monospace;
+  font-size: 0.62rem;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.download-status.available {
+  border-color: var(--lime);
+  background: #e7f5bd;
+  color: #344020;
+}
+
+.download-terminal-grid {
+  display: grid;
+  grid-template-columns: 1.1fr 0.9fr;
+  align-items: start;
+  gap: 44px;
+  margin-top: 22px;
+}
+
+.download-note-card {
+  border: 1px solid var(--line);
+  background: var(--white);
+  padding: 28px 30px;
+}
+
+.download-note-card p:not(.download-step-label) {
+  margin: 0 0 14px;
+  color: #56605c;
+  font-size: 0.86rem;
+  line-height: 1.7;
+}
+
+@media (max-width: 900px) {
+  .download-hero-inner {
+    padding: 72px 6% 64px;
+  }
+
+  .download-body {
+    padding: 48px 5% 80px;
+  }
+
+  .download-card {
+    padding: 32px 28px;
+  }
+
+  .download-instructions,
+  .download-terminal-grid {
+    grid-template-columns: 1fr;
+    gap: 28px;
+  }
+}
+
+@media (max-width: 600px) {
+  .download-hero-inner {
+    padding: 56px 6% 52px;
+  }
+
+  .download-hero h1 {
+    font-size: clamp(2.7rem, 13vw, 4rem);
+  }
+
+  .download-body {
+    padding: 38px 6% 70px;
+  }
+
+  .download-card {
+    padding: 26px 20px;
+  }
+
+  .download-card-heading {
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .download-platform-select {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .download-platform-select select {
+    width: 100%;
+  }
+
+  .download-actions {
+    flex-direction: column;
+  }
+
+  .download-actions .button {
+    justify-content: space-between;
+  }
+
+  .download-section {
+    margin-top: 48px;
+  }
+
+  .download-table th,
+  .download-table td {
+    padding: 12px 14px;
+  }
+}

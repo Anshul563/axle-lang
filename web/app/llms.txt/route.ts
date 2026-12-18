@@ -24,6 +24,7 @@ Markdown from its guide link below.
 
 ## Documentation
 
+- [Download Axle](${origin}/download): Detect your platform and download the Linux installer.
 - [Documentation home](${origin}/docs): Browse all Axle guides.
 - [Install Axle](${origin}/docs/installation): Install the compiler and native build tools.
 - [Language reference](${origin}/docs/language): Syntax and behavior, sourced from the language specification.

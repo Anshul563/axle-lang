@@ -11,7 +11,12 @@ function escapeXml(value: string): string {
 }
 
 export function GET() {
-  const paths = ["/", "/docs", ...docPages.map((page) => `/docs/${page.slug}`)];
+  const paths = [
+    "/",
+    "/download",
+    "/docs",
+    ...docPages.map((page) => `/docs/${page.slug}`),
+  ];
   const urls = paths
     .map((path) => `  <url><loc>${escapeXml(`${SITE_URL}${path}`)}</loc></url>`)
     .join("\n");

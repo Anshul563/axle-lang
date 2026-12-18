@@ -52,6 +52,8 @@ jobs:
           cc -std=c11 -Wall -Wextra -Werror /tmp/factorial.c -o /tmp/factorial-native
           test "$(/tmp/factorial-native)" = "120"
         working-directory: axle-compiler
+      - name: Installer tests
+        run: bash install/test_installer.sh
 
   web:
     name: Documentation website
@@ -64,6 +66,8 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm ci
+        working-directory: web
+      - run: npm test
         working-directory: web
       - run: npm run lint
         working-directory: web
@@ -92,10 +96,18 @@ jobs:
           mkdir -p dist/package
           cp axle-compiler/target/release/axle dist/package/
           cp README.md LICENSE dist/package/
+          cp install/axle-installer.sh dist/axle-installer.sh
+          chmod 755 dist/axle-installer.sh
+          cp install/axle-installer.sh dist/package/axle-installer.sh
+          chmod 755 dist/package/axle-installer.sh
           cat > dist/package/INSTALL.txt <<'EOF'
           Axle compiler for Linux x86_64 (GNU/Linux)
 
-          Install the axle executable somewhere on PATH.
+          Install with the graphical or terminal installer:
+            chmod +x axle-installer.sh
+            ./axle-installer.sh --gui
+
+          Or install the axle executable somewhere on PATH manually.
 
           `axle build` additionally requires QBE and a C compiler. The defaults
           are `qbe` and `cc`; override them with AXLE_QBE and CC/AXLE_CC.
@@ -103,17 +115,26 @@ jobs:
           This release does not support Windows or macOS.
           EOF
           tar -czf "${GITHUB_WORKSPACE}/dist/${asset}" -C dist/package .
-          (
-            cd dist
-            sha256sum "$asset" > SHA256SUMS
-            sha256sum -c SHA256SUMS
-          )
+          cat > dist/latest.txt <<EOF
+          version=${version}
+          linux-x86_64-gnu=${asset}
+          EOF
           cat > dist/RELEASE_NOTES.txt <<EOF
           Axle compiler ${GITHUB_REF_NAME}, Linux x86_64 (GNU/Linux).
 
-          This is an early prototype. Building Axle programs requires QBE and
-          a C compiler. Windows and macOS are not supported by this release.
+          This is an early prototype. Download axle-installer.sh for the
+          graphical setup wizard on Linux x86_64, or run it with --cli for a
+          terminal install. The installer verifies SHA-256 checksums and adds
+          axle to your shell PATH.
+
+          Building Axle programs requires QBE and a C compiler. Windows and
+          macOS are not supported by this release.
           EOF
+          (
+            cd dist
+            sha256sum "$asset" axle-installer.sh latest.txt > SHA256SUMS
+            sha256sum -c SHA256SUMS
+          )
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -121,7 +142,9 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           gh release create "${GITHUB_REF_NAME}" \
             "dist/axle-${version}-linux-x86_64-gnu.tar.gz" \
+            dist/axle-installer.sh \
             dist/SHA256SUMS \
+            dist/latest.txt \
             --verify-tag \
             --title "Axle compiler ${GITHUB_REF_NAME} - Linux x86_64" \
             --notes-file dist/RELEASE_NOTES.txt
