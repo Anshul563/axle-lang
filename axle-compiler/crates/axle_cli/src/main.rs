@@ -58,8 +58,26 @@ fn main() -> ExitCode {
         [_, command] if command == "lock" => lock_file("."),
         [_, command, path] if command == "lock" => lock_file(path),
         [_, command] if command == "lsp" => lsp_main(),
-        [_, command, path] if command == "fuzz" => fuzz_file(path),
-        [_, command, path] if command == "bench" => bench_file(path),
+        [_, command, path] if command == "fuzz" => fuzz_file(path, DEFAULT_FUZZ_ITERATIONS),
+        [_, command, path, count] if command == "fuzz" => {
+            match parse_positive_count(count, "fuzz iterations") {
+                Ok(iterations) => fuzz_file(path, iterations),
+                Err(message) => {
+                    eprintln!("axle: {message}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        [_, command, path] if command == "bench" => bench_file(path, DEFAULT_BENCH_PASSES),
+        [_, command, path, passes] if command == "bench" => {
+            match parse_positive_count(passes, "benchmark passes") {
+                Ok(passes) => bench_file(path, passes),
+                Err(message) => {
+                    eprintln!("axle: {message}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         [_, command] if command == "test" => test_cases(None),
         [_, command, path] if command == "test" => test_cases(Some(path)),
         _ => {
@@ -89,8 +107,8 @@ fn print_usage() {
          \x20 init [path]              Create an Axle package\n\
          \x20 lock [path]              Generate or verify axle.lock\n\
          \x20 lsp                       Start the JSON-RPC language server\n\
-         \x20 fuzz <path>              Run bounded deterministic parser/type fuzzing\n\
-         \x20 bench <path>             Run repeated compile benchmark\n\
+         \x20 fuzz <path> [n]          Run n bounded deterministic pipeline mutations\n\
+         \x20 bench <path> [n]         Time n repeated check passes\n\
          \x20 test [dir]                Compile and run .axl test cases"
     );
 }
@@ -320,7 +338,108 @@ fn lsp_main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn fuzz_file(path: &str) -> ExitCode {
+const DEFAULT_FUZZ_ITERATIONS: u32 = 1000;
+const DEFAULT_BENCH_PASSES: u32 = 20;
+
+fn parse_positive_count(text: &str, label: &str) -> Result<u32, String> {
+    match text.parse::<u32>() {
+        Ok(count) if count > 0 => Ok(count),
+        _ => Err(format!("{label} must be a positive integer, found `{text}`")),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum FuzzOutcome {
+    Rejected,
+    Parsed,
+    TypeChecked,
+    Validated,
+}
+
+fn fuzz_mutation(source: &str, iteration: u32) -> String {
+    const REPLACEMENTS: &[char] = &[
+        '{', '}', '(', ')', '[', ']', ';', '=', ',', ':', '.', '"', '@', '!', '+', '-', '0', 'a',
+    ];
+    if iteration % 8 == 7 {
+        return format!("{source}\n");
+    }
+    let characters: Vec<char> = source.chars().collect();
+    let replacement = REPLACEMENTS[(iteration as usize) % REPLACEMENTS.len()];
+    let position = if characters.is_empty() {
+        0
+    } else {
+        (iteration as usize).wrapping_mul(31).wrapping_add(7) % characters.len()
+    };
+    let mut mutated = String::with_capacity(source.len() + 1);
+    match iteration % 4 {
+        0 => {
+            for (index, character) in characters.iter().enumerate() {
+                mutated.push(if index == position {
+                    replacement
+                } else {
+                    *character
+                });
+            }
+            if characters.is_empty() {
+                mutated.push(replacement);
+            }
+        }
+        1 => {
+            for (index, character) in characters.iter().enumerate() {
+                if index != position {
+                    mutated.push(*character);
+                }
+            }
+        }
+        2 => {
+            for (index, character) in characters.iter().enumerate() {
+                if index == position {
+                    mutated.push(replacement);
+                }
+                mutated.push(*character);
+            }
+            if characters.is_empty() {
+                mutated.push(replacement);
+            }
+        }
+        _ => {
+            for (index, character) in characters.iter().enumerate() {
+                mutated.push(*character);
+                if index == position {
+                    mutated.push(replacement);
+                }
+            }
+            if characters.is_empty() {
+                mutated.push(replacement);
+            }
+        }
+    }
+    mutated
+}
+
+fn fuzz_outcome(source: &str) -> FuzzOutcome {
+    let Ok(program) = axle_parser::parse(source) else {
+        return FuzzOutcome::Rejected;
+    };
+    let Ok(type_info) = axle_types::check(&program, source) else {
+        return FuzzOutcome::Parsed;
+    };
+    let Ok(ir) = axle_ir::lower(&program, &type_info) else {
+        return FuzzOutcome::TypeChecked;
+    };
+    let Ok(cfg) = axle_cfg::lower(&ir) else {
+        return FuzzOutcome::TypeChecked;
+    };
+    let Ok(optimized) = axle_opt::optimize(&cfg, source) else {
+        return FuzzOutcome::TypeChecked;
+    };
+    if axle_codegen::emit_qbe(&optimized.program, source).is_err() {
+        return FuzzOutcome::TypeChecked;
+    }
+    FuzzOutcome::Validated
+}
+
+fn fuzz_file(path: &str, iterations: u32) -> ExitCode {
     let source = match fs::read_to_string(path) {
         Ok(source) => source,
         Err(error) => {
@@ -328,32 +447,71 @@ fn fuzz_file(path: &str) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let mut state = 0xcbf29ce484222325_u64;
-    for iteration in 0..1000_u32 {
-        state = state.wrapping_add(iteration as u64).wrapping_mul(0x100000001b3);
-        let index = (state as usize) % source.len().max(1);
-        let mut mutated = source.as_bytes().to_vec();
-        if let Some(byte) = mutated.get_mut(index) {
-            *byte = byte.wrapping_add((iteration & 0xff) as u8);
+    let mut parsed = 0_u32;
+    let mut type_checked = 0_u32;
+    let mut validated = 0_u32;
+    for iteration in 0..iterations {
+        let mutated = fuzz_mutation(&source, iteration);
+        let outcome = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            fuzz_outcome(&mutated)
+        })) {
+            Ok(outcome) => outcome,
+            Err(_) => {
+                eprintln!(
+                    "axle: fuzz iteration {iteration} panicked while processing `{path}`"
+                );
+                return ExitCode::FAILURE;
+            }
+        };
+        if outcome >= FuzzOutcome::Parsed {
+            parsed += 1;
         }
-        if let Ok(mutated) = String::from_utf8(mutated) {
-            let _ = axle_parser::parse(&mutated);
+        if outcome >= FuzzOutcome::TypeChecked {
+            type_checked += 1;
+        }
+        if outcome == FuzzOutcome::Validated {
+            validated += 1;
         }
     }
-    println!("Fuzzed 1000 bounded mutations of {path}");
+    println!(
+        "Fuzzed {iterations} bounded mutations of {path}: {parsed} parsed, {type_checked} type-checked, {validated} pipeline-validated"
+    );
     ExitCode::SUCCESS
 }
 
-fn bench_file(path: &str) -> ExitCode {
-    let start = std::time::Instant::now();
-    for _ in 0..20 {
-        let _ = load_checked(path);
+fn format_benchmark(path: &str, passes: u32, durations: &[std::time::Duration]) -> String {
+    let total_ms: f64 = durations.iter().map(|duration| duration.as_secs_f64()).sum::<f64>() * 1000.0;
+    let average_ms = if durations.is_empty() {
+        0.0
+    } else {
+        total_ms / durations.len() as f64
+    };
+    let min_ms = durations
+        .iter()
+        .min()
+        .map_or(0.0, |duration| duration.as_secs_f64() * 1000.0);
+    let max_ms = durations
+        .iter()
+        .max()
+        .map_or(0.0, |duration| duration.as_secs_f64() * 1000.0);
+    format!(
+        "Benchmark: {passes} check passes of {path} in {total_ms:.3} ms (avg {average_ms:.3} ms, min {min_ms:.3} ms, max {max_ms:.3} ms)"
+    )
+}
+
+fn bench_file(path: &str, passes: u32) -> ExitCode {
+    if let Err(status) = load_checked(path) {
+        return status;
     }
-    let elapsed = start.elapsed();
-    println!(
-        "Benchmark: 20 check passes in {:.3} ms",
-        elapsed.as_secs_f64() * 1000.0
-    );
+    let mut durations = Vec::with_capacity(passes as usize);
+    for _ in 0..passes {
+        let start = std::time::Instant::now();
+        if let Err(status) = load_checked(path) {
+            return status;
+        }
+        durations.push(start.elapsed());
+    }
+    println!("{}", format_benchmark(path, passes, &durations));
     ExitCode::SUCCESS
 }
 
@@ -2196,6 +2354,56 @@ fn command_exists(command: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_positive_fuzz_and_benchmark_counts() {
+        assert_eq!(parse_positive_count("10", "iterations"), Ok(10));
+        let zero = parse_positive_count("0", "iterations")
+            .expect_err("zero count should be rejected");
+        assert!(zero.contains("positive integer"), "{zero}");
+        let invalid = parse_positive_count("many", "passes")
+            .expect_err("non-numeric count should be rejected");
+        assert!(invalid.contains("passes must be a positive integer"), "{invalid}");
+    }
+
+    #[test]
+    fn generates_deterministic_fuzz_mutations() {
+        let source = "fn main() -> int { return 0; }";
+        for iteration in 0..8 {
+            let first = fuzz_mutation(source, iteration);
+            let second = fuzz_mutation(source, iteration);
+            assert_eq!(first, second);
+            assert_ne!(first, source);
+        }
+        assert!(!fuzz_mutation("", 0).is_empty());
+    }
+
+    #[test]
+    fn classifies_fuzz_pipeline_outcomes() {
+        assert_eq!(
+            fuzz_outcome("fn main() -> int { return 0; }"),
+            FuzzOutcome::Validated
+        );
+        assert_eq!(fuzz_outcome("fn main( -> {"), FuzzOutcome::Rejected);
+        assert_eq!(
+            fuzz_outcome("fn main() -> int { let x = \"text\"; return x; }"),
+            FuzzOutcome::Parsed
+        );
+    }
+
+    #[test]
+    fn formats_benchmark_timings() {
+        let durations = [
+            std::time::Duration::from_millis(2),
+            std::time::Duration::from_millis(4),
+        ];
+        let output = format_benchmark("program.axl", 2, &durations);
+        assert!(output.contains("2 check passes of program.axl"), "{output}");
+        assert!(output.contains("in 6.000 ms"), "{output}");
+        assert!(output.contains("avg 3.000 ms"), "{output}");
+        assert!(output.contains("min 2.000 ms"), "{output}");
+        assert!(output.contains("max 4.000 ms"), "{output}");
+    }
 
     #[test]
     fn formats_blocks_and_statements() {

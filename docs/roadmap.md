@@ -79,9 +79,11 @@ work.
 - The own native C backend is implemented for int, bool, and string scalar
   values, string operations, control flow including phi edges, and recursive
   function programs; aggregate/async/service lowering remains QBE.
-- Deterministic mutation fuzzing and 20-pass compile benchmarks are available
-  through the CLI. Property-test and benchmark result infrastructure remains
-  expandable.
+- Deterministic mutation fuzzing runs bounded mutations through the full
+  compiler pipeline and catches panics, with configurable iteration counts.
+  Repeated check benchmarks report total, average, minimum, and maximum timing
+  over a configurable pass count. Broader property-test infrastructure remains
+  future work.
 
 ## Current constraints (Phase 1, structs and arrays)
 

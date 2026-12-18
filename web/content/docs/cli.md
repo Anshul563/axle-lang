@@ -14,6 +14,8 @@ file, package directory, or `axle.toml` where supported.
 | `axle fmt <file>` | Format an Axle source file in place |
 | `axle init [path]` | Create a package manifest and starter source file |
 | `axle lock [path]` | Generate `axle.lock` from direct and transitive local dependencies and validate version constraints |
+| `axle fuzz <path> [iterations]` | Run deterministic full-pipeline mutations and report reached stages |
+| `axle bench <path> [passes]` | Time repeated type-check passes and report timing statistics |
 | `axle test [directory]` | Run `.axl` test cases in a directory |
 | `axle lsp` | Start the JSON-RPC language server on standard I/O |
 
@@ -39,12 +41,16 @@ Other development commands are:
 
 ```sh
 axle fuzz examples/hello.axl
+axle fuzz examples/hello.axl 5000
 axle bench examples/hello.axl
+axle bench examples/hello.axl 50
 ```
 
-`fuzz` performs bounded deterministic parser/type-check mutations.
-`bench` repeats compile/type-check work and reports elapsed time; it is a
-development aid, not a stable performance benchmark.
+`fuzz` runs deterministic mutations through parsing, type checking, IR, CFG,
+optimization, and QBE generation, reports counts for each reached stage, and
+fails if a mutation panics. `bench` repeats check passes and reports total,
+average, minimum, and maximum durations; it is a development aid, not a stable
+performance benchmark.
 
 ## Build output
 

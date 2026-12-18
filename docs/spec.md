@@ -177,8 +177,11 @@ dependencies use a quoted slash-separated path from the root package, such as
 `axle c <path>` emits C from the own scalar native backend, covering int, bool,
 and string values, string operations, control flow, and recursive functions.
 Aggregate, async, and service lowering remain QBE-only.
-`axle fuzz <path>` performs bounded deterministic parser mutations.
-`axle bench <path>` times repeated type-check passes.
+`axle fuzz <path> [iterations]` runs bounded deterministic mutations through
+the full compiler pipeline and reports parsed, type-checked, and validated
+counts (default 1000 iterations).
+`axle bench <path> [passes]` times repeated check passes and reports total,
+average, minimum, and maximum durations (default 20 passes).
 
 ## Basic type rules
 
