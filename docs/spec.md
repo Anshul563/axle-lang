@@ -174,7 +174,9 @@ dependencies use a quoted slash-separated path from the root package, such as
 `"util/math"`.
 `axle fmt <path>` formats an Axle source file.
 `axle lsp` runs the JSON-RPC language server over standard I/O.
-`axle c <path>` emits C from the own scalar native backend.
+`axle c <path>` emits C from the own scalar native backend, covering int, bool,
+and string values, string operations, control flow, and recursive functions.
+Aggregate, async, and service lowering remain QBE-only.
 `axle fuzz <path>` performs bounded deterministic parser mutations.
 `axle bench <path>` times repeated type-check passes.
 
@@ -488,7 +490,7 @@ fn main() -> int {
 
 ## Future features
 
-Registry package downloads and transitive version resolution, additional native
-targets, and static escape checking are not specified here.
+Registry package downloads, additional native targets, and static escape
+checking are not specified here.
 The implemented language, package, arena, async, and HTTP behavior described
 above is part of the current prototype, but remains subject to change.

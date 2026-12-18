@@ -31,8 +31,9 @@ axle c examples/hello.axl
 
 `ir` prints typed intermediate representation. `cfg` prints the unoptimized
 control-flow graph; `opt` prints the optimized graph. `qbe` emits optimized
-QBE IL. `c` emits the scalar C backend and is not a replacement for the
-QBE-based build path for every Axle feature.
+QBE IL. `c` emits the scalar C backend (int, bool, string, control flow, and
+recursive functions) and is not a replacement for the QBE-based build path for
+every Axle feature.
 
 Other development commands are:
 

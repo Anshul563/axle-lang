@@ -31,8 +31,9 @@ If GDB is not named `gdb` or is not on `PATH`, set:
 }
 ```
 
-The current debug path is for scalar programs supported by Axle's C backend.
-It is not a complete debugger for every aggregate, async, or HTTP feature.
+The current debug path is for scalar programs supported by Axle's C backend,
+including int, bool, and string values. It is not a complete debugger for every
+aggregate, async, or HTTP feature.
 
 ## Language server
 

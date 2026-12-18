@@ -76,8 +76,9 @@ work.
 - Debug symbols, `-g`, optimization levels (`AXLE_OPT`, `--debug`,
   `--release`), and target validation are provided. Additional cross-target
   code generation remains.
-- The own native C backend is implemented for scalar, control-flow, and
-  recursive function programs; aggregate/async/service lowering remains QBE.
+- The own native C backend is implemented for int, bool, and string scalar
+  values, string operations, control flow including phi edges, and recursive
+  function programs; aggregate/async/service lowering remains QBE.
 - Deterministic mutation fuzzing and 20-pass compile benchmarks are available
   through the CLI. Property-test and benchmark result infrastructure remains
   expandable.

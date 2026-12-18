@@ -70,8 +70,10 @@ fn emit_c_inner(
     source_path: Option<&str>,
 ) -> Result<String, CodegenError> {
     let mut output = String::from(
-        "#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n\n",
+        "#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n\n",
     );
+    output.push_str(&c_backend_helpers(program)?);
+
     let mut main_id = None;
     for function in &program.functions {
         let name = source_text(source, function.name)?;
@@ -100,6 +102,8 @@ fn emit_c_inner(
             .expect("writing to a String cannot fail");
         }
         let value_types = collect_value_types(function)?;
+        let phi_edges = collect_c_phi_edges(function);
+        let phi_results = collect_c_phi_results(function);
         output.push_str(") {\n");
         let local_identifiers = function
             .locals
@@ -151,6 +155,16 @@ fn emit_c_inner(
             writeln!(output, "    {local_name} = p{};", parameter.index)
                 .expect("writing to a String cannot fail");
         }
+        for (result, ty) in &phi_results {
+            if c_scalar_type(*ty) == "void*" {
+                return Err(CodegenError {
+                    span: function.span,
+                    message: "own native backend does not support aggregate values".to_owned(),
+                });
+            }
+            writeln!(output, "    {} v{};", c_scalar_type(*ty), result.0)
+                .expect("writing to a String cannot fail");
+        }
         writeln!(output, "    goto block{};", function.entry.0)
             .expect("writing to a String cannot fail");
         let mut referenced_blocks = std::collections::HashSet::new();
@@ -198,6 +212,13 @@ fn emit_c_inner(
             }
             match &block.terminator {
                 Terminator::Goto(target) => {
+                    emit_c_phi_edge_assignments(
+                        &phi_edges,
+                        block.id,
+                        *target,
+                        "    ",
+                        &mut output,
+                    );
                     writeln!(output, "    goto block{};", target.0)
                         .expect("writing to a String cannot fail");
                 }
@@ -206,12 +227,43 @@ fn emit_c_inner(
                     then_block,
                     else_block,
                 } => {
-                    writeln!(
-                        output,
-                        "    if (v{}) goto block{}; else goto block{};",
-                        condition.0, then_block.0, else_block.0
-                    )
-                    .expect("writing to a String cannot fail");
+                    let then_edges = phi_edges
+                        .get(&(block.id, *then_block))
+                        .is_some_and(|assignments| !assignments.is_empty());
+                    let else_edges = phi_edges
+                        .get(&(block.id, *else_block))
+                        .is_some_and(|assignments| !assignments.is_empty());
+                    if then_edges || else_edges {
+                        writeln!(output, "    if (v{}) {{", condition.0)
+                            .expect("writing to a String cannot fail");
+                        emit_c_phi_edge_assignments(
+                            &phi_edges,
+                            block.id,
+                            *then_block,
+                            "        ",
+                            &mut output,
+                        );
+                        writeln!(output, "        goto block{};", then_block.0)
+                            .expect("writing to a String cannot fail");
+                        output.push_str("    } else {\n");
+                        emit_c_phi_edge_assignments(
+                            &phi_edges,
+                            block.id,
+                            *else_block,
+                            "        ",
+                            &mut output,
+                        );
+                        writeln!(output, "        goto block{};", else_block.0)
+                            .expect("writing to a String cannot fail");
+                        output.push_str("    }\n");
+                    } else {
+                        writeln!(
+                            output,
+                            "    if (v{}) goto block{}; else goto block{};",
+                            condition.0, then_block.0, else_block.0
+                        )
+                        .expect("writing to a String cannot fail");
+                    }
                 }
                 Terminator::Return(value) => {
                     writeln!(output, "    return v{};", value.0)
@@ -237,6 +289,200 @@ fn emit_c_inner(
         main_id
     ));
     Ok(output)
+}
+
+fn c_backend_helpers(program: &CfgProgram) -> Result<String, CodegenError> {
+    let mut needs_bounds = false;
+    let mut needs_length = false;
+    let mut needs_equal = false;
+    let mut needs_concat = false;
+    let mut needs_substring = false;
+    let mut needs_index_of = false;
+    let mut needs_index = false;
+    for function in &program.functions {
+        let value_types = collect_value_types(function)?;
+        for block in &function.blocks {
+            for instruction in &block.instructions {
+                match &instruction.kind {
+                    InstructionKind::Binary {
+                        operator: IrBinaryOperator::Add,
+                        ty: Type::String,
+                        ..
+                    } => needs_concat = true,
+                    InstructionKind::Binary {
+                        operator: IrBinaryOperator::Equal | IrBinaryOperator::NotEqual,
+                        left,
+                        ..
+                    } if value_types.get(left) == Some(&Type::String) => needs_equal = true,
+                    InstructionKind::LoadIndex { base, .. }
+                        if value_types.get(base) == Some(&Type::String) =>
+                    {
+                        needs_bounds = true;
+                        needs_index = true;
+                    }
+                    InstructionKind::Length { value, .. }
+                        if value_types.get(value) == Some(&Type::String) =>
+                    {
+                        needs_length = true;
+                    }
+                    InstructionKind::Substring { .. } => needs_substring = true,
+                    InstructionKind::IndexOf { .. } => needs_index_of = true,
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    let mut output = String::new();
+    if needs_bounds {
+        output.push_str(
+            r#"static void axle_c_check_bounds(int64_t index, int64_t length) {
+    if (index < 0 || index >= length) {
+        fprintf(stderr, "axle: index out of bounds: %lld (length %lld)\n",
+                (long long)index, (long long)length);
+        exit(1);
+    }
+}
+
+"#,
+        );
+    }
+    if needs_length {
+        output.push_str(
+            r#"static int64_t axle_c_string_length(const char *text) {
+    return (int64_t)strlen(text);
+}
+
+"#,
+        );
+    }
+    if needs_equal {
+        output.push_str(
+            r#"static int32_t axle_c_string_equal(const char *left, const char *right) {
+    return strcmp(left, right) == 0;
+}
+
+"#,
+        );
+    }
+    if needs_concat {
+        output.push_str(
+            r#"static const char *axle_c_string_concat(const char *left, const char *right) {
+    size_t left_length = strlen(left);
+    size_t right_length = strlen(right);
+    char *result = (char *)malloc(left_length + right_length + 1);
+    if (result == NULL) {
+        abort();
+    }
+    memcpy(result, left, left_length);
+    memcpy(result + left_length, right, right_length);
+    result[left_length + right_length] = '\0';
+    return result;
+}
+
+"#,
+        );
+    }
+    if needs_substring {
+        output.push_str(
+            r#"static const char *axle_c_substring(const char *text, int64_t start,
+                                    int64_t length) {
+    int64_t text_length = (int64_t)strlen(text);
+    if (start < 0 || length < 0 || start > text_length
+        || length > text_length - start) {
+        fprintf(stderr, "axle: substring out of bounds\n");
+        exit(1);
+    }
+    char *result = (char *)malloc((size_t)length + 1);
+    if (result == NULL) {
+        abort();
+    }
+    if (length != 0) {
+        memcpy(result, text + start, (size_t)length);
+    }
+    result[length] = '\0';
+    return result;
+}
+
+"#,
+        );
+    }
+    if needs_index_of {
+        output.push_str(
+            r#"static int64_t axle_c_index_of(const char *text, const char *needle) {
+    if (needle[0] == '\0') {
+        return 0;
+    }
+    const char *found = strstr(text, needle);
+    return found == NULL ? -1 : (int64_t)(found - text);
+}
+
+"#,
+        );
+    }
+    if needs_index {
+        output.push_str(
+            r#"static int64_t axle_c_string_index(const char *text, int64_t index) {
+    int64_t length = (int64_t)strlen(text);
+    axle_c_check_bounds(index, length);
+    return (int64_t)(unsigned char)text[index];
+}
+
+"#,
+        );
+    }
+    Ok(output)
+}
+
+fn collect_c_phi_edges(
+    function: &CfgFunction,
+) -> HashMap<(BlockId, BlockId), Vec<(ValueId, ValueId)>> {
+    let mut edges: HashMap<(BlockId, BlockId), Vec<(ValueId, ValueId)>> = HashMap::new();
+    for block in &function.blocks {
+        for instruction in &block.instructions {
+            let InstructionKind::Phi {
+                result, incoming, ..
+            } = &instruction.kind
+            else {
+                continue;
+            };
+            for (predecessor, value) in incoming {
+                edges
+                    .entry((*predecessor, block.id))
+                    .or_default()
+                    .push((*result, *value));
+            }
+        }
+    }
+    edges
+}
+
+fn collect_c_phi_results(function: &CfgFunction) -> Vec<(ValueId, Type)> {
+    let mut results = Vec::new();
+    for block in &function.blocks {
+        for instruction in &block.instructions {
+            if let InstructionKind::Phi { result, ty, .. } = &instruction.kind {
+                results.push((*result, *ty));
+            }
+        }
+    }
+    results
+}
+
+fn emit_c_phi_edge_assignments(
+    edges: &HashMap<(BlockId, BlockId), Vec<(ValueId, ValueId)>>,
+    predecessor: BlockId,
+    successor: BlockId,
+    indent: &str,
+    output: &mut String,
+) {
+    let Some(assignments) = edges.get(&(predecessor, successor)) else {
+        return;
+    };
+    for (result, value) in assignments {
+        writeln!(output, "{indent}v{} = v{};", result.0, value.0)
+            .expect("writing to a String cannot fail");
+    }
 }
 
 fn source_local_identifier(
@@ -469,29 +715,123 @@ fn emit_c_instruction(
             right,
             ty,
         } => {
-            let symbol = match operator {
-                IrBinaryOperator::Add => "+",
-                IrBinaryOperator::Subtract => "-",
-                IrBinaryOperator::Multiply => "*",
-                IrBinaryOperator::Divide => "/",
-                IrBinaryOperator::Remainder => "%",
-                IrBinaryOperator::Equal => "==",
-                IrBinaryOperator::NotEqual => "!=",
-                IrBinaryOperator::Less => "<",
-                IrBinaryOperator::LessEqual => "<=",
-                IrBinaryOperator::Greater => ">",
-                IrBinaryOperator::GreaterEqual => ">=",
-                IrBinaryOperator::And => "&&",
-                IrBinaryOperator::Or => "||",
-            };
+            let left_type = value_types.get(left).copied().ok_or_else(|| CodegenError {
+                span: instruction.span,
+                message: "binary operand has no value definition".to_owned(),
+            })?;
+            if *operator == IrBinaryOperator::Add && *ty == Type::String {
+                writeln!(
+                    output,
+                    "    const char* v{} = axle_c_string_concat(v{}, v{});",
+                    result.0, left.0, right.0
+                )
+                .expect("writing to a String cannot fail");
+            } else if matches!(
+                operator,
+                IrBinaryOperator::Equal | IrBinaryOperator::NotEqual
+            ) && left_type == Type::String
+            {
+                let equal = format!("axle_c_string_equal(v{}, v{})", left.0, right.0);
+                let expression = if *operator == IrBinaryOperator::Equal {
+                    equal
+                } else {
+                    format!("!{equal}")
+                };
+                writeln!(output, "    int32_t v{} = {};", result.0, expression)
+                    .expect("writing to a String cannot fail");
+            } else {
+                let symbol = match operator {
+                    IrBinaryOperator::Add => "+",
+                    IrBinaryOperator::Subtract => "-",
+                    IrBinaryOperator::Multiply => "*",
+                    IrBinaryOperator::Divide => "/",
+                    IrBinaryOperator::Remainder => "%",
+                    IrBinaryOperator::Equal => "==",
+                    IrBinaryOperator::NotEqual => "!=",
+                    IrBinaryOperator::Less => "<",
+                    IrBinaryOperator::LessEqual => "<=",
+                    IrBinaryOperator::Greater => ">",
+                    IrBinaryOperator::GreaterEqual => ">=",
+                    IrBinaryOperator::And => "&&",
+                    IrBinaryOperator::Or => "||",
+                };
+                writeln!(
+                    output,
+                    "    {} v{} = v{} {} v{};",
+                    c_scalar_type(*ty),
+                    result.0,
+                    left.0,
+                    symbol,
+                    right.0
+                )
+                .expect("writing to a String cannot fail");
+            }
+        }
+        InstructionKind::LoadIndex {
+            result,
+            base,
+            index,
+            ty,
+        } => {
+            let base_type = value_types.get(base).copied().ok_or_else(|| CodegenError {
+                span: instruction.span,
+                message: "index base has no value definition".to_owned(),
+            })?;
+            if base_type == Type::String && *ty == Type::Int {
+                writeln!(
+                    output,
+                    "    int64_t v{} = axle_c_string_index(v{}, v{});",
+                    result.0, base.0, index.0
+                )
+                .expect("writing to a String cannot fail");
+            } else {
+                return Err(CodegenError {
+                    span: instruction.span,
+                    message: "own native backend does not support aggregate indexing".to_owned(),
+                });
+            }
+        }
+        InstructionKind::Length { result, value } => {
+            let ty = value_types.get(value).copied().ok_or_else(|| CodegenError {
+                span: instruction.span,
+                message: "length operand has no value definition".to_owned(),
+            })?;
+            if ty == Type::String {
+                writeln!(
+                    output,
+                    "    int64_t v{} = axle_c_string_length(v{});",
+                    result.0, value.0
+                )
+                .expect("writing to a String cannot fail");
+            } else {
+                return Err(CodegenError {
+                    span: instruction.span,
+                    message: "own native backend does not support aggregate lengths".to_owned(),
+                });
+            }
+        }
+        InstructionKind::Substring {
+            result,
+            text,
+            start,
+            length,
+        } => {
             writeln!(
                 output,
-                "    {} v{} = v{} {} v{};",
-                c_scalar_type(*ty),
-                result.0,
-                left.0,
-                symbol,
-                right.0
+                "    const char* v{} = axle_c_substring(v{}, v{}, v{});",
+                result.0, text.0, start.0, length.0
+            )
+            .expect("writing to a String cannot fail");
+        }
+        InstructionKind::IndexOf {
+            result,
+            text,
+            needle,
+        } => {
+            writeln!(
+                output,
+                "    int64_t v{} = axle_c_index_of(v{}, v{});",
+                result.0, text.0, needle.0
             )
             .expect("writing to a String cannot fail");
         }
@@ -3450,6 +3790,14 @@ mod tests {
         emit_qbe(&cfg, source)
     }
 
+    fn emit_c_source(source: &str) -> Result<String, CodegenError> {
+        let program = parse(source).expect("source should parse");
+        let type_info = check(&program, source).expect("source should type-check");
+        let ir = lower_ir(&program, &type_info).expect("source should lower to typed IR");
+        let cfg = lower_cfg(&ir).expect("typed IR should lower to CFG");
+        emit_c(&cfg, source)
+    }
+
     #[test]
     fn emits_async_poll_and_state_functions() {
         let output = emit_source(
@@ -3514,6 +3862,50 @@ mod tests {
         assert!(output.contains("printf(\"%lld\\n\""));
         assert!(output.contains("\"true\" : \"false\""));
         assert!(output.contains("printf(\"%s\\n\", v"));
+    }
+
+    #[test]
+    fn emits_c_phi_assignments_on_predecessor_edges() {
+        let output = emit_c_source(
+            "fn either(a: bool, b: bool) -> bool { return a || b; }\
+             fn main() -> int { print(either(true, false)); return 0; }",
+        )
+        .expect("short-circuit code should emit through the C backend");
+
+        assert!(output.contains("    int32_t v3;\n"), "{output}");
+        assert!(output.contains("    v3 = v1;\n"), "{output}");
+        assert!(output.contains("    v3 = v2;\n"), "{output}");
+    }
+
+    #[test]
+    fn emits_c_string_operations_and_needed_helpers() {
+        let output = emit_c_source(
+            "fn main() -> int {\n\
+                 let a = \"Axle\";\n\
+                 let b = \"Lang\";\n\
+                 print(a + b);\n\
+                 print(len(a));\n\
+                 print(a == b);\n\
+                 print(a != b);\n\
+                 print(a[0]);\n\
+                 print(substring(a, 1, 2));\n\
+                 print(index_of(a, \"x\"));\n\
+                 return 0;\n\
+             }",
+        )
+        .expect("string operations should emit through the C backend");
+
+        assert!(output.contains("axle_c_string_concat(v"), "{output}");
+        assert!(output.contains("axle_c_string_length(v"), "{output}");
+        assert!(output.contains("axle_c_string_equal(v"), "{output}");
+        assert!(output.contains("axle_c_string_index(v"), "{output}");
+        assert!(output.contains("axle_c_substring(v"), "{output}");
+        assert!(output.contains("axle_c_index_of(v"), "{output}");
+        assert!(output.contains("axle_c_check_bounds(index, length)"), "{output}");
+
+        let scalar = emit_c_source("fn main() -> int { print(1 == 1); return 0; }")
+            .expect("scalar comparison should emit through the C backend");
+        assert!(!scalar.contains("axle_c_"), "{scalar}");
     }
 
     #[test]
